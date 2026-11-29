@@ -194,11 +194,40 @@ Trois assertions :
   `FIND_ISSUE_PLAN_REQUIRE_PRODUCED` ni `return 1`. Cette assertion atterrit **avec le
   vol 1**, pas au vol 2 : elle est ce qui empêche un futur refactor de tirer le filtre
   dans la porte, et un garde-fou qui arrive après le changement qu'il garde ne garde
-  rien.
+  rien. Sa portée est bornée et le point 7 l'écrit dans le code, à côté de ce qu'elle
+  garde.
 
 Non-régression de forme : `FIND_ISSUE_PLAN_REQUIRE_PRODUCED` non armée ⇒ tous les cas
 existants de la suite restent verts sans modification, ce qui est la propriété que
 l'opt-in achète.
+
+### 7. La note de maintenance du garde-fou, dans le doc-comment de `_plan_provenance`
+
+Le garde-fou du point 6 est une assertion de **pattern-matching sur `declare -f`**. Elle
+attrape le refactor qu'elle vise — quelqu'un qui tire `_find_issue_plan` ou le filtre
+dans la porte `already_groomed` — et elle ne prétend pas plus : une redirection par
+variable de fonction, un `eval`, ou un renommage de `_find_issue_plan` passeraient à
+travers sans que le contrat KTD1 soit pour autant respecté, et un renommage de
+`_plan_provenance` la ferait rougir sans qu'il y ait de défaut. Un garde-fou qui déclare
+sa portée est maintenable ; un qui la cache est un piège pour le prochain lecteur.
+
+Le vol écrit donc, **dans le doc-comment au-dessus de `_plan_provenance`** et en une
+ligne de renvoi au-dessus de `_committed_plan_on_branch`, ce que le mainteneur doit lire
+avant de toucher ces fonctions : le garde-fou existe, il vit dans
+`skills/bundled/_shared/tests/test_find_issue_plan.sh`, il affirme que ces deux
+fonctions n'appellent pas `_find_issue_plan` et que `_plan_provenance` ne lit pas
+`FIND_ISSUE_PLAN_REQUIRE_PRODUCED` ; un refactor qui change ce contrat doit **soit
+mettre l'assertion à jour, soit la retirer avec sa raison écrite** — jamais la laisser
+passer en silence.
+
+La note va **au-dessus** des fonctions, jamais dans leur corps : c'est là que la lit
+celui qui ouvre `dispatch-lib.sh`, et le corps est précisément ce que le garde-fou
+inspecte. Elle n'entre donc dans aucune des deux chaînes que l'assertion compare, et le
+DoD le dit : les **corps** de `_plan_provenance` et de `_committed_plan_on_branch`
+restent inchangés, seul le doc-comment grandit.
+
+Même esprit que les assertions auto-nettoyantes du § Fire-Disposition, appliqué au
+garde-fou lui-même (citation : mika#3188 plan « Assertions auto-nettoyantes »).
 
 ### Ordre de commit du vol 1
 
@@ -206,6 +235,9 @@ l'opt-in achète.
 2. L'armement au bras `dev-groom`.
 3. `PLAN_INHERITED_NOTE` et les trois annexes de message.
 4. Le helper de fixture git + AC1 + AC4 + le garde-fou KTD1.
+5. La note de maintenance du garde-fou dans le doc-comment de `_plan_provenance` et le
+   renvoi au-dessus de `_committed_plan_on_branch` — après l'assertion, parce qu'une note
+   qui décrit un garde-fou inexistant est pire que pas de note.
 
 Plancher mergeable : les étapes 1 à 3. Le filtre sans ses tests ferme le défaut mesuré
 mais n'est pas épinglé ; on ne s'arrête pas là volontairement, c'est le plancher de
@@ -259,12 +291,41 @@ pourquoi ce ticket garde son palier.
 
 ## Fire-Disposition
 
-Le vol livre des détecteurs — les assertions d'AC1, d'AC4 et le garde-fou KTD1, dont
-le chemin de succès est « aucune violation trouvée ». La section est donc requise.
+Le vol livre des détecteurs — les assertions d'AC1, d'AC4 et le garde-fou structurel de
+KTD1, dont le chemin de succès est « aucune violation trouvée ». La section est donc
+requise.
 
-**Option retenue : (a) exception nommée en allowlist — avec un ensemble d'exceptions
-VIDE PAR MESURE.** Les trois allowlists que ce vol pourrait avoir à toucher ne
-reçoivent aucune entrée, et c'est une mesure, pas une intention :
+**Option retenue : (a) exception nommée en allowlist — ensemble d'exceptions vide, et
+vide parce qu'il n'y a aucune donnée cible.** Le motif tient en une phrase : les trois
+détecteurs livrés sont des **tests de suite autonome**, pas des validations sur des
+données existantes du dépôt. `test_find_issue_plan.sh` travaille dans un `mktemp -d`
+(`TMPROOT`), et le dépôt git sur lequel les assertions mesurent est créé par le test
+lui-même (`_fip_git_fixture`, point 6 ci-dessus). Il n'existe donc **littéralement
+aucune violation pré-existante à excepter** : ce n'est pas une simplification du
+contrat, c'est une absence de données cible.
+
+La nuance porte. Une violation fabriquée par une fixture — le plan hérité, identique à
+sa version sur `origin/main`, qu'AC1 pose exprès — **n'est pas pré-existante**. Elle est
+créée par le test, consommée par lui, et détruite avec son `TMPROOT`. Elle n'appelle
+aucune exception, et elle n'en appellera jamais : une exception pour elle désarmerait
+l'assertion qui est le livrable.
+
+Le garde-fou structurel de KTD1 est le seul des trois détecteurs à mesurer le dépôt
+lui-même — il lit `declare -f _committed_plan_on_branch` et `declare -f _plan_provenance`
+dans le `dispatch-lib.sh` du worktree. Il est vert à la base `38852dbe` **par mesure** :
+aucune des deux fonctions n'appelle `_find_issue_plan` aujourd'hui, et les cinq appelants
+sont nommés un par un au § « Le levier ». Pas d'exception là non plus, et la raison en
+est mesurée, non supposée.
+
+**Citation :** skill `mika-arch-groom-ticket` § Fire-Disposition Gate (option a — named
+allowlist exception).
+
+### Relevé distinct : les allowlists techniques du dépôt
+
+Ce qui suit **n'est pas** le contrat Fire-Disposition — celui-ci porte sur les
+violations pré-existantes d'un détecteur, et la section ci-dessus établit qu'il n'y en a
+aucune. C'est le relevé, séparé, des trois allowlists que ce vol pourrait avoir à
+toucher et qui ne reçoivent aucune entrée :
 
 - **`scripts/suite-wiring.tsv`** — aucune entrée. `test_find_issue_plan.sh` est déjà
   nommée par la cible `test` du `Makefile` (l. 146), que la CI atteint ; le registre
@@ -273,7 +334,7 @@ reçoivent aucune entrée, et c'est une mesure, pas une intention :
   suite : il écrit dans une suite existante.
 - **`LARGE_FILE_ALLOWLIST` de `scripts/check-secrets.sh`** — aucune entrée. Les deux
   fichiers touchés sont déjà au-dessus de la limite ou bien en dessous, et le delta
-  (≈ 284 lignes réparties sur deux fichiers) ne franchit aucun seuil.
+  (≈ 294 lignes réparties sur deux fichiers) ne franchit aucun seuil.
 - **`AGGREGATE_FROZEN_BYTES`** — aucune relève. L'agrégat
   `skills/bundled/_shared/test-dispatch-lib.sh` n'est **pas touché**, pas d'une ligne.
   C'est la contrainte explicite du corps du ticket, et c'est aussi ce qui garde ce vol
@@ -291,19 +352,19 @@ deux tournent en CI sur cette PR.
 | livrable | lignes de code (hors `docs/`) |
 |---|---|
 | `skills/bundled/_shared/dispatch-lib.sh` — `_plan_is_inherited_unchanged` (≈ 34 avec doc-comment), les deux globales et le filtre aux trois tiers (≈ 72), l'armement au bras `dev-groom` (≈ 6), `PLAN_INHERITED_NOTE` et ses trois annexes (≈ 36) | 148 |
+| `skills/bundled/_shared/dispatch-lib.sh` — la note de maintenance du garde-fou dans le doc-comment de `_plan_provenance` (≈ 8) et le renvoi au-dessus de `_committed_plan_on_branch` (≈ 2), commentaires seuls | 10 |
 | tests (`skills/bundled/_shared/tests/test_find_issue_plan.sh`) — helper `_fip_git_fixture` (≈ 24), AC1 (≈ 30), AC4 et sa variante « modifié » (≈ 54), garde-fou KTD1 structurel (≈ 28) | 136 |
 
-Total estimé : 284 lignes
+Total estimé : 294 lignes
 Plafond de tours : 200 (loop-substrate)
 Borne par vol : 429 lignes estimées — (200 − 27 − 30) × 9 / 3
 
-**Pourquoi deux vols.** Le correctif complet mesure ≈ 432 lignes — les 284 ci-dessus,
+**Pourquoi deux vols.** Le correctif complet mesure ≈ 442 lignes — les 294 ci-dessus,
 plus ≈ 140 pour la suite fonctionnelle d'AC2/AC3 et ≈ 8 pour son câblage dans les deux
-cibles du `Makefile`. Contre une borne par vol de 429, c'est intenable à déclarer : on
-part à 3 lignes de la borne, sur un fichier de 15 000 lignes et avec une fin de
-pipeline qui coûte des tours et non des lignes. La règle mika#2693 impose alors des
-**vols** et non des phases — chacun mergeable seul, avec son ordre de commit et son
-plancher.
+cibles du `Makefile`. Contre une borne par vol de 429, il la **dépasse** — et ce sur un
+fichier de 15 000 lignes, avec une fin de pipeline qui coûte des tours et non des
+lignes. La règle mika#2693 impose alors des **vols** et non des phases — chacun
+mergeable seul, avec son ordre de commit et son plancher.
 
 Le découpage ne se fait pas en coupant une AC : il se fait sur la **nature de la
 preuve**. AC1 et AC4 sont des assertions **sur `_find_issue_plan`**, donc dans la suite
@@ -311,7 +372,7 @@ de `_find_issue_plan`, avec le correctif. AC2 et AC3 sont des assertions **sur l
 post-vol et sur la boucle de groom** : elles demandent une fixture git complète, un
 `PILOT_LOG_DIR` surchargé et un `[policy:deny] … (terminal)` écrit dans
 `${LOG_ID}.stderr` pour exercer **réellement** `_post_flight_recovery` et vérifier que
-le texte de classe C sort. C'est une suite, pas un ajout. Le vol 1 passe à 284, sous la
+le texte de classe C sort. C'est une suite, pas un ajout. Le vol 1 passe à 294, sous la
 borne.
 
 **Vol 2 — périmètre arrêté.** Nouvelle suite
@@ -359,6 +420,33 @@ Deux options, chiffrées :
   `_seed_worktree_slash_commands` (mika#1415). Un ticket ouvert sur
   `senara-solutions/mika` **ne peut pas les éditer**. L'option B demande un ticket sur
   `senara-solutions/mika-platform`.
+
+**Ce que vaut l'hypothèse de faible risque de (A) — mesuré, là où le plan disait « la
+très grande majorité des cas » sans chiffre.** La mesure accessible depuis ce worktree,
+et sa portée :
+
+- `ls docs/plans/ | grep -- '-3178-'` rend **six fichiers de plan distincts** pour
+  mika#3178 entre le 2026-11-26 et le 2026-11-29 (`2026-11-26-003`, `2026-11-27-003`,
+  `2026-11-28-001`, `2026-11-28-002`, `2026-11-29-001`, `2026-11-29-002`). Six grooms
+  successifs sur un ticket à vols, **six plans écrits à un slot de nom neuf, aucun
+  re-groom qui relit sans modifier**. Le producteur écrit un fichier neuf par groom
+  plutôt que de réécrire le précédent — et un fichier neuf est absent de `main`, donc il
+  passe le filtre trivialement.
+- **Portée déclarée :** un seul ticket, six observations, sur une fenêtre de quatre
+  jours. Elle rend l'hypothèse crédible ; elle ne la démontre pas, et elle ne dit rien
+  des tickets sans vols.
+
+**Le mécanisme de retour d'expérience est dans le vol lui-même.**
+`FIND_ISSUE_PLAN_INHERITED` et `PLAN_INHERITED_NOTE` (points 4 et 5) font que chaque
+occurrence du cas idempotent laisse, dans la bannière de post-vol, une ligne qui **nomme
+le fichier écarté**. L'hypothèse devient donc comptable après merge, par relevé et non
+par supposition : un re-groom idempotent qui échoue est visible, attribuable, et
+distingué d'un défaut de découverte. Le corps de PR porte la mesure de base ci-dessus et
+nomme ce relevé comme l'instrument qui la suivra.
+
+**Et cela ne tranche rien.** La mesure et le relevé rendent la réserve **lisible** ; ils
+ne choisissent pas entre (A) et (B). Conformément à mika#3122 point 2, un finding qui
+demande de chiffrer ne lève pas la réserve.
 
 Je n'en pratique aucune. Le vol part sous l'option (A) **par défaut de fait** — l'option
 (B) étant hors d'atteinte de ce dépôt — et la question du prompt est posée à
@@ -418,8 +506,13 @@ merge.
 - [ ] La condition de classe C est **inchangée**, et la sous-chaîne littérale
       `if [ -n "$POLICY_DENY" ]` est toujours présente aux deux sites (Tests 13 et 14
       de l'agrégat).
-- [ ] `_plan_provenance` et `_committed_plan_on_branch` sont **inchangés** ; le
-      garde-fou structurel le prouve.
+- [ ] Les **corps** de `_plan_provenance` et de `_committed_plan_on_branch` sont
+      **inchangés** ; le garde-fou structurel le prouve. Seuls leurs doc-comments
+      grandissent, de la note de maintenance.
+- [ ] Le doc-comment **au-dessus** de `_plan_provenance` nomme le garde-fou structurel,
+      le fichier où il vit, ce qu'il affirme, et la procédure si le contrat KTD1 évolue
+      (mettre à jour ou retirer avec sa raison écrite) ; `_committed_plan_on_branch`
+      porte le renvoi. Aucune de ces lignes n'est dans le corps des fonctions.
 - [ ] `bash skills/bundled/_shared/tests/test_find_issue_plan.sh` est vert (lancé seul
       — `make test-dispatch-lib` est refusé par la politique, voir ci-dessus).
 - [ ] `bash scripts/check-suite-wiring.sh` rend `unwired=0` et ne rougit sur aucune
@@ -430,6 +523,10 @@ merge.
 - [ ] Le corps de PR porte `Refs #3188`, `Refs #3178`,
       `Tracked in: senara-solutions/mika#3188` pour le vol 2, et
       `Code review: delegated to mika-qa (mika#2694)`.
+- [ ] Le corps de PR porte aussi l'**observation empirique** qui chiffre l'hypothèse de
+      l'option (A) — les six plans de mika#3178, leur portée déclarée, et
+      `FIND_ISSUE_PLAN_INHERITED` nommé comme l'instrument de suivi (§ Décisions
+      réservées). Il **ne tranche pas** la décision réservée.
 
 ---
 
@@ -444,3 +541,55 @@ merge.
 assertion structurelle. Vol 2 : AC2, et la première moitié d'AC3 (aucun callout, aucune
 passe d'architecte) par assertion fonctionnelle sur fixture, plus AC3 seconde moitié en
 fonctionnel.
+
+Aucune AC n'est modifiée ni affaiblie par la rev 2 : les quatre AC et leur couverture par
+vol sont celles de la rev 1.
+
+---
+
+## Revision history
+
+- **rev 2 (2026-11-29)** — révision sur les findings de la première passe architecte
+  (`.iterate/findings-1.md`, `Disposition: ITERATE`) :
+  - **F1 (BLOCKING) adressé** — la section `## Fire-Disposition` est réécrite. Elle ne
+    justifie plus la vacuité de l'ensemble d'exceptions par l'absence d'entrées dans des
+    allowlists techniques (suite-wiring, secrets, aggregate-frozen), qui ne sont pas le
+    sujet du contrat. Elle déclare désormais le vrai motif : les trois détecteurs livrés
+    sont des **tests de suite autonome** travaillant sur un dépôt git créé par le test
+    lui-même (`mktemp -d` + `_fip_git_fixture`), donc il n'y a **littéralement aucune
+    violation pré-existante** à excepter — absence de données cible, et non
+    simplification du contrat. La nuance demandée par F1 est écrite : une violation
+    fabriquée par une fixture n'est pas pré-existante, et une exception pour elle
+    désarmerait l'assertion qui est le livrable. Le cas du garde-fou KTD1 — seul
+    détecteur à mesurer le dépôt réel — est traité séparément et sa verdeur à la base
+    `38852dbe` est établie par mesure (les cinq appelants de `_find_issue_plan`, § « Le
+    levier »). Le relevé des trois allowlists techniques est conservé mais déplacé sous
+    un sous-titre `### Relevé distinct`, explicitement hors du contrat Fire-Disposition.
+    Citation préservée : skill `mika-arch-groom-ticket` § Fire-Disposition Gate (option a
+    — named allowlist exception).
+  - **F2 (sharpening) adressé** — nouveau point 7 de `## Ce que le vol 1 écrit` : la note
+    de maintenance du garde-fou, dans le doc-comment **au-dessus** de `_plan_provenance`
+    (plus un renvoi au-dessus de `_committed_plan_on_branch`). Elle déclare la portée
+    bornée de l'assertion par `declare -f` (redirection par variable, `eval`, renommage
+    passent à travers ; un renommage de `_plan_provenance` la fait rougir sans défaut) et
+    la procédure si KTD1 évolue : mettre l'assertion à jour, ou la retirer avec sa raison
+    écrite — jamais la laisser passer en silence. La note va au-dessus et non dans le
+    corps, puisque le corps est ce que le garde-fou inspecte ; le DoD distingue
+    désormais « corps inchangés » de « doc-comment grandit ». Ajouts : ligne de table de
+    taille (+10, total 284 → 294, toujours sous la borne de 429), étape 5 à l'ordre de
+    commit, deux entrées au DoD. Citation préservée : mika#3188 plan « Assertions
+    auto-nettoyantes ».
+  - **F3 (sharpening) adressé** — l'hypothèse de faible risque de l'option (A) est
+    chiffrée sous `## Décisions réservées à l'opérateur` : `ls docs/plans/ | grep --
+    '-3178-'` rend six fichiers de plan distincts pour mika#3178 entre le 26/11 et le
+    29/11, soit six grooms successifs ayant tous écrit un plan à un slot neuf et aucun
+    re-groom relisant sans modifier — avec sa portée déclarée (un ticket, six
+    observations, quatre jours : crédible, non démontré). Le mécanisme de retour
+    d'expérience est nommé et il est déjà dans le vol : `FIND_ISSUE_PLAN_INHERITED` +
+    `PLAN_INHERITED_NOTE` rendent chaque occurrence du cas idempotent comptable après
+    merge. Une entrée de DoD porte l'observation au corps de PR. **La réserve n'est pas
+    levée** : aucune des options (A)/(B) n'est pratiquée, conformément à mika#3122
+    point 2 — un finding qui demande de chiffrer demande de rendre lisible, pas de
+    trancher. Citation préservée : issue body § « Décisions réservées à l'opérateur ».
+  - Non traité par choix de doctrine : rien. Les trois findings sont adressés, et aucune
+    AC n'a été affaiblie pour y parvenir.
