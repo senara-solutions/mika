@@ -1,5 +1,6 @@
 #!/bin/bash
-# Deux sondes de premier niveau partagées entre familles (mika#3178, vol 4).
+# Les sondes de premier niveau partagées entre familles (mika#3178, vols 4 et 5).
+# Deux au vol 4, une troisième au vol 5 — § *Ajout du vol 5* en fin de fichier.
 #
 # POURQUOI CE FICHIER EXISTE. Même cause qu'au vol 2 et qu'au vol 3 : une plage
 # contiguë n'est pas auto-suffisante. Deux sondes sont DÉFINIES dans une famille
@@ -131,4 +132,28 @@ _t2178_after() {
     a=$(_t2178_line_of "$1")
     b=$(_t2178_line_of "$2")
     if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -gt "$b" ]; then printf 'yes'; else printf 'no'; fi
+}
+
+# --- Ajout du vol 5 (mika#3178) : une TROISIÈME sonde, même cause -----------
+#
+# `_mika2496_logical_invocations` (agrégat l. 8291, famille 10, partie au vol 3)
+# est lue par la famille 18 à sa l. 13520 : le scan de co-location S11 de
+# mika#2636 lit l'INVOCATION LOGIQUE — commentaires retirés, continuations
+# recollées — et non la ligne physique. Symptôme mesuré sur la famille 18
+# extraite seule : `command not found` à l'appel, la substitution de commande
+# rend une chaîne vide, et les trois assertions de S11 virent au FAIL sans que
+# la suite s'arrête. Même classe discrète que `_t2178_after` ci-dessus.
+#
+# Seule cette fonction est promue, et non la chaîne `_mika2496_launch_candidates`
+# / `_mika2496_unbounded_launches` qui la suit dans l'agrégat : la famille 18 ne
+# lit que le joint. Promouvoir plus serait promouvoir sans mesure.
+#
+# Plage d'origine, à la base 305885cd, extraite par `sed -n 'N,Mp'` (mika#3178
+# D1(a), permission claude-pilot#328) — mot pour mot par construction :
+#   - l. 8289-8293 : son commentaire d'amont et la fonction (famille 10).
+# Aucune assertion, aucun `echo` de section : la sourcer ne compte rien.
+# Rend une invocation logique par ligne : commentaires retirés, continuations
+# recollées. Le `sed` est l'idiome standard de recollement (`N` + `ta`).
+_mika2496_logical_invocations() {
+    grep -vE '^[[:space:]]*#' "$1" | sed -e :a -e '/\\$/N; s/\\\n/ /; ta'
 }
