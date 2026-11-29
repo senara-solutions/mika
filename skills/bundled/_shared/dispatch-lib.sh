@@ -4951,6 +4951,37 @@ _seed_worktree_settings_allowlist() {
 # (KTD1). Its only job is to stop the caller claiming the branch committed
 # something it inherited.
 #
+# ─────────────────────────────────────────────────────────────────────────────
+# MAINTENANCE — un garde-fou structurel surveille cette fonction (mika#3188).
+#
+# Il vit dans `skills/bundled/_shared/tests/test_find_issue_plan.sh`, section
+# « KTD1 structural guard », et il affirme quatre choses sur le CORPS de cette
+# fonction et sur celui de `_committed_plan_on_branch` ci-dessous :
+#
+#   * ni l'une ni l'autre n'appelle `_find_issue_plan` ;
+#   * celle-ci ne lit pas `FIND_ISSUE_PLAN_REQUIRE_PRODUCED` ;
+#   * celle-ci n'a aucun `return 1` — elle décrit, elle ne décide jamais.
+#
+# Pourquoi : mika#3188 a mis un filtre d'héritage chez le PRODUCTEUR du callout
+# (`_find_issue_plan`, armé au seul bras `dev-groom`). Ce filtre n'a RIEN à
+# faire ici — c'est le refus écrit au-dessus, et il reste juste. Le garde-fou
+# est ce qui empêche un futur refactor de l'y tirer en silence.
+#
+# PORTÉE BORNÉE, et il faut la connaître avant de s'y fier. L'assertion est du
+# pattern-matching sur `declare -f`. Elle attrape le refactor qu'elle vise ;
+# elle ne prétend pas plus. Passent à travers sans que KTD1 soit respecté : une
+# redirection via une variable de nom de fonction, un `eval`, ou un renommage de
+# `_find_issue_plan`. Et un renommage de `_plan_provenance` la fait rougir sans
+# qu'il y ait de défaut.
+#
+# SI LE CONTRAT KTD1 ÉVOLUE : mettre l'assertion à jour, ou la retirer avec sa
+# raison écrite. Jamais la laisser passer en silence.
+#
+# Cette note est AU-DESSUS du corps, pas dedans : le corps est précisément ce
+# que le garde-fou inspecte, donc une ligne écrite à l'intérieur entrerait dans
+# la chaîne comparée.
+# ─────────────────────────────────────────────────────────────────────────────
+#
 # Args: $1 = sub-repo dir, $2 = branch, $3 = plan path (repo-relative).
 _plan_provenance() {
     local sub_repo_dir="$1" branch="$2" candidate="$3"
@@ -5023,6 +5054,11 @@ _plan_provenance() {
 #   (b) un préfixe de dépôt ÉTRANGER résout désormais (`mika-cloud/docs/…` sur
 #       un ticket de `mika`) — élargissement borné par la liaison mika#2034 :
 #       l'en-tête du plan nommerait `mika-cloud#220`, donc la porte ne tire pas.
+#
+# MAINTENANCE — le garde-fou structurel de mika#3188 couvre aussi cette
+# fonction : son corps ne doit pas appeler `_find_issue_plan`. Portée, raison et
+# procédure si le contrat KTD1 évolue : voir la note au-dessus de
+# `_plan_provenance` (:4939).
 _committed_plan_on_branch() {
     local sub_repo_dir="$1" branch="$2" issue_body="$3" repo="$4"
     # mika#2034: the target issue, optional and defaulted, so the four existing
@@ -8625,7 +8661,16 @@ _post_flight_recovery() {
         # real noise — it only stood ready to swallow the tier-1 selection log
         # that mika#2038 added. The `|| VALID_PLAN=""` fallback is unchanged: a
         # non-zero return still yields an empty string for the recovery logic below.
-        VALID_PLAN=$(_find_issue_plan) || VALID_PLAN=""
+        #
+        # mika#3188: called in THIS shell, not in a `$( )`. The answer comes
+        # back through `FIND_ISSUE_PLAN_PATH` because the two ledgers this site
+        # annexes — `FIND_ISSUE_PLAN_REFUTED` and `FIND_ISSUE_PLAN_INHERITED` —
+        # cannot cross a subshell boundary, which is why `PLAN_REFUTED_NOTE` has
+        # been inert here since mika#2038. Only stdout is dropped: stderr still
+        # flows, exactly as mika#2038 intends. A non-zero return leaves the
+        # global at its entry value, so `VALID_PLAN` is still "" on failure.
+        _find_issue_plan >/dev/null || true
+        VALID_PLAN="${FIND_ISSUE_PLAN_PATH:-}"
         # mika#2038: a plan can now be found AND deliberately discarded, so the
         # failure text below must not tell the operator that nothing matched and
         # send them hunting a discovery bug or pilot drift. The most likely real
@@ -8636,6 +8681,17 @@ _post_flight_recovery() {
             PLAN_REFUTED_NOTE=". NOTE: a plan file DID match and was deliberately discarded because its header names a different issue: ${FIND_ISSUE_PLAN_REFUTED}. If one of those is the right plan, correct its ticket header rather than the discovery logic"
         else
             PLAN_REFUTED_NOTE=""
+        fi
+        # mika#3188: the second half of the same duty. Without this note the
+        # three failure strings below would say "no filename match" about a
+        # worktree that visibly holds a matching file, and the operator would
+        # go looking for a discovery bug instead of reading "this groom
+        # produced nothing". It also makes every occurrence of the idempotent
+        # re-groom case countable after merge: the discarded file is named.
+        if [ -n "${FIND_ISSUE_PLAN_INHERITED:-}" ]; then
+            PLAN_INHERITED_NOTE=". NOTE: a plan file DID match and was deliberately discarded because it is identical to its version on origin/main, so it is not the product of this groom: ${FIND_ISSUE_PLAN_INHERITED}. On a multi-slice ticket that is the plan of an already-merged slice (mika#3188); this groom wrote nothing, so there is nothing to certify — read the halt reason above rather than the discovery logic"
+        else
+            PLAN_INHERITED_NOTE=""
         fi
     fi
 
@@ -8931,17 +8987,17 @@ ${RESULT}"
             # either way. Saying "no /ce:plan invocation detected" here reports a
             # search that never happened — the shape both 2026-08-28 callbacks
             # took, since neither session ever created its .log file.
-            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE}. The session log was not readable at ${SESSION_LOG}, so whether /ce:plan ran is unknown. Inspect \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes directly — if a plan exists, this is a _find_issue_plan discovery bug (see mika#1617 class); if no plan exists, the session produced nothing.
+            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE}${PLAN_INHERITED_NOTE}. The session log was not readable at ${SESSION_LOG}, so whether /ce:plan ran is unknown. Inspect \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes directly — if a plan exists, this is a _find_issue_plan discovery bug (see mika#1617 class); if no plan exists, the session produced nothing.
 
 ${RESULT}"
         elif [ -z "$VALID_PLAN" ] && [ "$CE_PLAN_INVOKED" != "1" ]; then
             # Both checks failed: no plan file AND /ce:plan never called
-            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE} and no /ce:plan invocation detected in session log. Likely causes: (a) pilot drifted into executor mode without writing a plan, (b) plan was written but _find_issue_plan's three-tier discovery didn't match — check \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes to distinguish (see mika#1617 class).
+            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE}${PLAN_INHERITED_NOTE} and no /ce:plan invocation detected in session log. Likely causes: (a) pilot drifted into executor mode without writing a plan, (b) plan was written but _find_issue_plan's three-tier discovery didn't match — check \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes to distinguish (see mika#1617 class).
 
 ${RESULT}"
         elif [ -z "$VALID_PLAN" ]; then
             # Plan file missing but /ce:plan was called (or log unavailable)
-            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE}. Inspect \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes directly — if a plan exists, this is a _find_issue_plan discovery bug (see mika#1617 class); if no plan exists, the pilot drifted into executor mode.
+            RESULT="PIPELINE FAILURE: dev-groom: _find_issue_plan returned empty for $REPO#$ISSUE_NUM (no filename match *-${ISSUE_NUM}-*-plan.md, no anchored header match in first 20 lines, and no broad issue-number reference in first 50 lines)${PLAN_REFUTED_NOTE}${PLAN_INHERITED_NOTE}. Inspect \${WORKTREE_DIR}/docs/plans/*-plan.md >500 bytes directly — if a plan exists, this is a _find_issue_plan discovery bug (see mika#1617 class); if no plan exists, the pilot drifted into executor mode.
 
 ${RESULT}"
         elif [ "$CE_PLAN_INVOKED" != "1" ] && [ "$CE_PLAN_INVOKED" != "unknown" ]; then
@@ -10085,6 +10141,74 @@ _plan_filename_issue_slot() {
         | sed -nE 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+-[a-z]+-([0-9]+)-.*/\1/p'
 }
 
+_plan_is_inherited_unchanged() {
+    # mika#3188 — is this file byte-for-byte what `origin/main` already carries?
+    #
+    # A groom that writes nothing still leaves the plans of previously merged
+    # slices sitting in its worktree, inherited from `main`. `_find_issue_plan`
+    # found one of those and the producer certified GROOMED a groom that had
+    # produced nothing (measured 2026-11-28 on mika#3178, twice). The question
+    # this predicate answers is "did THIS groom produce this file?", never
+    # "does this ticket have a plan?" — the latter is the grooming gate's
+    # question and it stays where it is (KTD1, see `_plan_provenance`).
+    #
+    # Same instrument as `_confront_launch_plan`'s W and Bm measurements
+    # (:14400, :14414), already in production: `hash-object` for the worktree
+    # content, `rev-parse origin/main:<rel>` for what main carries.
+    #
+    # Args: $1 = worktree root, $2 = ABSOLUTE candidate path.
+    # Returns 0 only on a measured identity. FAIL-OPEN on every non-measure —
+    # path outside the worktree, unhashable file, no `origin/main` or path
+    # absent from it — because the doctrine of this file is to refute on
+    # evidence and never on absence. A worktree with no `origin/main` (the
+    # standalone suites, a shallow clone) keeps finding its plans as before.
+    #
+    # `_fetch_main_ref_once` (:13255) is deliberately NOT called from here: the
+    # post-flight runs after the flight, that helper's idiom is the `set -e`
+    # one, and a fetch inside a discovery path would put the network on a route
+    # that is local today. We read `origin/main` as it stands.
+    #
+    # Reads no global — both inputs are arguments, so the predicate is testable
+    # in isolation and its scope is legible at every call site.
+    local worktree="$1" candidate="$2"
+    [ -n "$worktree" ] && [ -n "$candidate" ] || return 1
+
+    local rel="${candidate#"${worktree}/"}"
+    # Unchanged prefix ⇒ the candidate is not under this worktree. No measure.
+    [ "$rel" != "$candidate" ] || return 1
+
+    local w bm
+    w=$(git -C "$worktree" hash-object "$candidate" 2>/dev/null)
+    [ -n "$w" ] || return 1
+    bm=$(git -C "$worktree" rev-parse --quiet --verify "origin/main:${rel}" 2>/dev/null)
+    [ -n "$bm" ] || return 1
+
+    [ "$w" = "$bm" ]
+}
+
+_fip_discard_if_inherited() {
+    # mika#3188 — the armed half of the filter, factored because it is applied
+    # at all THREE tiers of `_find_issue_plan` and three copies of it would be
+    # three places to forget. Dropping only the tier-1 winner would not close
+    # the defect: tiers 2 and 3 re-scan the whole plans directory and would hand
+    # back the very same inherited file (AC4's first risk).
+    #
+    # Opt-in on `FIND_ISSUE_PLAN_REQUIRE_PRODUCED`, armed at exactly one site —
+    # the `dev-groom` arm of `dispatch_claude_pilot`. `_launch_revise_pilot` and
+    # the dev-pilot path therefore keep today's behaviour without anyone having
+    # to prove it, the perimeter of the change is grep-visible, and the reversal
+    # is one line on a tier-1 defect of the loop substrate.
+    #
+    # Args: $1 = tier label, $2 = absolute candidate path.
+    # Returns 0 when the candidate must be discarded, 1 when it must be kept.
+    [ "${FIND_ISSUE_PLAN_REQUIRE_PRODUCED:-}" = "1" ] || return 1
+    _plan_is_inherited_unchanged "$WORKTREE_DIR" "$2" || return 1
+
+    echo "_find_issue_plan: tier $1 discarded $2 — identical to its version on origin/main, so it is not the product of this groom (mika#3188)" >&2
+    FIND_ISSUE_PLAN_INHERITED="${FIND_ISSUE_PLAN_INHERITED}${FIND_ISSUE_PLAN_INHERITED:+, }${2##*/}"
+    return 0
+}
+
 _find_issue_plan() {
     # Locate the plan file for $REPO#$ISSUE_NUM in $WORKTREE_DIR/docs/plans.
     #
@@ -10131,7 +10255,14 @@ _find_issue_plan() {
     #          covers preamble sections below frontmatter. (mika#1617, N=5.)
     #
     # All tiers apply the >500-byte filter (mika#1033) and return the
-    # most-recent match. Prints the absolute plan path on success; returns
+    # most-recent match. When `FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1` (armed only
+    # on the `dev-groom` arm of `dispatch_claude_pilot`), all three also discard
+    # a candidate that is byte-identical to its version on `origin/main`:
+    # mika#3188 — on a multi-slice ticket the plans of merged slices sit in the
+    # worktree by inheritance, so a groom that wrote nothing was handed the
+    # previous slice's plan and certified GROOMED on it.
+    #
+    # Prints the absolute plan path on success; returns
     # non-zero with no stdout on failure. Callers must check `[ -n ... ]`
     # AND `[ -r ... ]` exactly as before.
     # Cleared on entry, deliberately WITHOUT `local` (same contract as
@@ -10140,6 +10271,27 @@ _find_issue_plan() {
     # and was deliberately discarded". Those two states need different operator
     # advice and used to be reported identically. mika#2038.
     FIND_ISSUE_PLAN_REFUTED=""
+    # mika#3188: same contract, same reason, a second population. Without this
+    # ledger the post-flight would report "_find_issue_plan returned empty …
+    # no filename match" while a file DOES sit in the worktree, and send the
+    # operator hunting a discovery bug. Also deliberately WITHOUT `local`: the
+    # caller reads it after the function returns, and a `local` here would make
+    # the three annexed notes permanently empty.
+    FIND_ISSUE_PLAN_INHERITED=""
+    # mika#3188 — the ANSWER, as a global, so a caller that needs the two
+    # ledgers can ask the question in its OWN shell.
+    #
+    # `VALID_PLAN=$(_find_issue_plan)` is a command substitution, hence a
+    # subshell, and a subshell cannot set a variable in its parent — the trap
+    # `_plan_provenance` documents at :4941 for `_committed_plan_on_branch` and
+    # `_DISPOSITION_FUZZY`. So `FIND_ISSUE_PLAN_REFUTED` has read back empty at
+    # the one site built to annex it ever since mika#2038 added it, and
+    # `PLAN_REFUTED_NOTE` has been inert there. Measured 2026-11-29 while
+    # writing AC1: the ledger populates on a bare call and is empty across a
+    # `$( )`. Printing to stdout is kept for the four other callers, which want
+    # the path and nothing else; the post-flight now reads this instead, and
+    # mika#2038's note comes back to life as a NAMED collateral of mika#3188.
+    FIND_ISSUE_PLAN_PATH=""
 
     [ -n "$WORKTREE_DIR" ] && [ -n "$ISSUE_NUM" ] || return 1
 
@@ -10152,6 +10304,12 @@ _find_issue_plan() {
             claimed=$(_plan_header_claimed_issues "$candidate" | tr '\n' ' ')
             echo "_find_issue_plan: tier 1 discarded ${candidate} — its header claims issue ${claimed% } not ${ISSUE_NUM}" >&2
             FIND_ISSUE_PLAN_REFUTED="${FIND_ISSUE_PLAN_REFUTED}${FIND_ISSUE_PLAN_REFUTED:+, }${candidate##*/} (claims ${claimed% })"
+            continue
+        fi
+        # mika#3188: before the in_slot/off_slot ranking, exactly like a
+        # header-refuted candidate — an inherited file must leave the
+        # enumeration, not merely lose the ranking.
+        if _fip_discard_if_inherited 1 "$candidate"; then
             continue
         fi
         if [ "$(_plan_filename_issue_slot "$candidate")" = "$ISSUE_NUM" ]; then
@@ -10171,6 +10329,7 @@ _find_issue_plan() {
         [ -n "$plan_path" ] && echo "_find_issue_plan: tier 1 selected ${plan_path} (most recent surviving candidate; none carries the issue number in the canonical filename slot)" >&2
     fi
     if [ -n "$plan_path" ] && [ -r "$plan_path" ]; then
+        FIND_ISSUE_PLAN_PATH="$plan_path"
         printf '%s' "$plan_path"
         return 0
     fi
@@ -10201,6 +10360,14 @@ _find_issue_plan() {
         [ -r "$candidate" ] || continue
         if head -n 20 "$candidate" 2>/dev/null \
             | grep -qE "^(\*\*Ticket:\*\*|\*\*Issue:\*\*|ticket:|issue:)\s+mika[[:space:]]?(issue)?#${ISSUE_NUM}\b"; then
+            # mika#3188: the anchored header names THIS issue, so the candidate
+            # cannot be refuted — but it can still be a file this groom did not
+            # produce. Tier 2 re-scans the whole directory, so without this the
+            # file tier 1 just dropped would come straight back.
+            if _fip_discard_if_inherited 2 "$candidate"; then
+                continue
+            fi
+            FIND_ISSUE_PLAN_PATH="$candidate"
             printf '%s' "$candidate"
             return 0
         fi
@@ -10230,7 +10397,14 @@ _find_issue_plan() {
                 FIND_ISSUE_PLAN_REFUTED="${FIND_ISSUE_PLAN_REFUTED}${FIND_ISSUE_PLAN_REFUTED:+, }${candidate##*/} (claims ${claimed% })"
                 continue
             fi
+            # mika#3188: third and last gate on the same question — a broad
+            # reference is the widest acceptance of the three, so it is also the
+            # one most likely to hand back an inherited plan.
+            if _fip_discard_if_inherited 3 "$candidate"; then
+                continue
+            fi
             echo "_find_issue_plan: tier 3 selected ${candidate} (broad issue-number reference in the first 50 lines)" >&2
+            FIND_ISSUE_PLAN_PATH="$candidate"
             printf '%s' "$candidate"
             return 0
         fi
@@ -15037,6 +15211,20 @@ Outcome: LAUNCHER_DEAD"
         # Threshold unchanged from /mika-groom-ticket — /mika-groom-plan-only still
         # produces 5+ tool calls (issue view, /ce:plan, file edits, git add/commit/push).
         export CLAUDE_PILOT_MIN_TOOL_CALLS="${CLAUDE_PILOT_MIN_TOOL_CALLS:-3}"
+        # mika#3188 — THE ONLY ARMING SITE of the inherited-plan filter, and it
+        # names the skill. A plan this groom neither wrote nor touched is not
+        # its product: on a multi-slice ticket the merged slices' plans are in
+        # the worktree by inheritance from `main`, and a groom that wrote
+        # nothing was handed one of them, skipped the Class C refusal text and
+        # certified GROOMED a session that produced nothing (2026-11-28,
+        # mika#3178 slice 4, twice). The filter belongs to the PRODUCER of that
+        # callout; the `already_groomed` gate keeps its own question and its own
+        # fail-open (KTD1 — see `_plan_provenance`), which is why no call to
+        # `_find_issue_plan` exists anywhere on that gate's path.
+        #
+        # Not exported: it is read in-process by `_find_issue_plan`, never by a
+        # child. One line to arm, one line to revert.
+        FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
         ;;
       *) echo "Unknown skill: $SKILL" >&2; exit 1 ;;
     esac
