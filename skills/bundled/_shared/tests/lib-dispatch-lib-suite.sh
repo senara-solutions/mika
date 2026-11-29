@@ -134,6 +134,30 @@ GATE_SRC_3118=$(declare -f _groom_plan_halt_gate)
 # shellcheck disable=SC2034  # lue par les blocs déplacés, pas par ce fichier
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
+# LE CORPUS COMMUN DU CALLOUT `Plan` (mika#3178, vol 5). Même cas que les deux
+# blocs ci-dessus, et comme eux nommé à l'EXÉCUTION : extraite seule, la
+# famille 16 meurt sur `M2194_DECLARED: unbound variable` sous `set -u`, à sa
+# première ligne utile, sans imprimer un seul bloc `Results:`.
+#
+# Les trois valeurs naissent dans l'agrégat aux l. 11332-11333 et 11343-11346
+# (famille 15, partie au vol 4), et la famille 16 les lit pour décider si elle
+# skippe et pour parcourir le TSV du corpus — aux deux sites de mika#2608 et aux
+# deux scans anti-copie de mika#2194. Les familles 20 et 24 lisent le même
+# corpus : la promotion sert aussi les vols 6 et 7.
+#
+# Copiées mot pour mot de l'agrégat ; leurs lignes d'origine y RESTENT en place,
+# où la ré-assignation est sans effet. Les assertions d'anti-vacuité qui les
+# encadrent (l. 11340-11341 et 11347-11348) ne sont PAS copiées : elles
+# appartiennent à la famille 15, et les dupliquer ici fausserait les compteurs
+# des deux côtés.
+# shellcheck disable=SC2034  # lues par les blocs déplacés, pas par ce fichier
+M2194_CORPUS="$SCRIPT_DIR/../../../crates/mika-agent/tests/fixtures/plan_callout_bodies"
+M2194_TSV="$M2194_CORPUS/expectations.tsv"
+M2194_DECLARED=0
+if [ -f "$M2194_TSV" ]; then
+    M2194_DECLARED=$(grep -cv '^[[:space:]]*\(#\|$\)' "$M2194_TSV" || true)
+fi
+
 assert_eq() {
     local label="$1" expected="$2" actual="$3"
     if [ "$expected" = "$actual" ]; then
