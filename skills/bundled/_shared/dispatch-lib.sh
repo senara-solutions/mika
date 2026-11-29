@@ -8625,7 +8625,16 @@ _post_flight_recovery() {
         # real noise — it only stood ready to swallow the tier-1 selection log
         # that mika#2038 added. The `|| VALID_PLAN=""` fallback is unchanged: a
         # non-zero return still yields an empty string for the recovery logic below.
-        VALID_PLAN=$(_find_issue_plan) || VALID_PLAN=""
+        #
+        # mika#3188: called in THIS shell, not in a `$( )`. The answer comes
+        # back through `FIND_ISSUE_PLAN_PATH` because the two ledgers this site
+        # annexes — `FIND_ISSUE_PLAN_REFUTED` and `FIND_ISSUE_PLAN_INHERITED` —
+        # cannot cross a subshell boundary, which is why `PLAN_REFUTED_NOTE` has
+        # been inert here since mika#2038. Only stdout is dropped: stderr still
+        # flows, exactly as mika#2038 intends. A non-zero return leaves the
+        # global at its entry value, so `VALID_PLAN` is still "" on failure.
+        _find_issue_plan >/dev/null || true
+        VALID_PLAN="${FIND_ISSUE_PLAN_PATH:-}"
         # mika#2038: a plan can now be found AND deliberately discarded, so the
         # failure text below must not tell the operator that nothing matched and
         # send them hunting a discovery bug or pilot drift. The most likely real
@@ -10233,6 +10242,20 @@ _find_issue_plan() {
     # caller reads it after the function returns, and a `local` here would make
     # the three annexed notes permanently empty.
     FIND_ISSUE_PLAN_INHERITED=""
+    # mika#3188 — the ANSWER, as a global, so a caller that needs the two
+    # ledgers can ask the question in its OWN shell.
+    #
+    # `VALID_PLAN=$(_find_issue_plan)` is a command substitution, hence a
+    # subshell, and a subshell cannot set a variable in its parent — the trap
+    # `_plan_provenance` documents at :4941 for `_committed_plan_on_branch` and
+    # `_DISPOSITION_FUZZY`. So `FIND_ISSUE_PLAN_REFUTED` has read back empty at
+    # the one site built to annex it ever since mika#2038 added it, and
+    # `PLAN_REFUTED_NOTE` has been inert there. Measured 2026-11-29 while
+    # writing AC1: the ledger populates on a bare call and is empty across a
+    # `$( )`. Printing to stdout is kept for the four other callers, which want
+    # the path and nothing else; the post-flight now reads this instead, and
+    # mika#2038's note comes back to life as a NAMED collateral of mika#3188.
+    FIND_ISSUE_PLAN_PATH=""
 
     [ -n "$WORKTREE_DIR" ] && [ -n "$ISSUE_NUM" ] || return 1
 
@@ -10270,6 +10293,7 @@ _find_issue_plan() {
         [ -n "$plan_path" ] && echo "_find_issue_plan: tier 1 selected ${plan_path} (most recent surviving candidate; none carries the issue number in the canonical filename slot)" >&2
     fi
     if [ -n "$plan_path" ] && [ -r "$plan_path" ]; then
+        FIND_ISSUE_PLAN_PATH="$plan_path"
         printf '%s' "$plan_path"
         return 0
     fi
@@ -10307,6 +10331,7 @@ _find_issue_plan() {
             if _fip_discard_if_inherited 2 "$candidate"; then
                 continue
             fi
+            FIND_ISSUE_PLAN_PATH="$candidate"
             printf '%s' "$candidate"
             return 0
         fi
@@ -10343,6 +10368,7 @@ _find_issue_plan() {
                 continue
             fi
             echo "_find_issue_plan: tier 3 selected ${candidate} (broad issue-number reference in the first 50 lines)" >&2
+            FIND_ISSUE_PLAN_PATH="$candidate"
             printf '%s' "$candidate"
             return 0
         fi

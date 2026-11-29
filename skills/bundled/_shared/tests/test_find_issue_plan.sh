@@ -946,6 +946,243 @@ assert_empty "empty docs/plans → no match, no stdout" "$RESULT"
 WORKTREE_DIR="$TMPROOT"
 
 # ============================================================================
+# mika#3188 — a plan inherited unchanged from `main` is not this groom's product
+#
+# On a multi-slice ticket (one plan per slice, each merged with its slice) the
+# plans of merged slices sit in the dispatch worktree by inheritance from
+# `main`. A groom that wrote nothing was therefore handed the previous slice's
+# plan: the Class C policy-deny text was skipped, the architect re-read an
+# already-delivered plan, and the GROOMED callout certified a session that had
+# produced nothing. Measured 2026-11-28 on mika#3178 slice 4, twice.
+#
+# The filter is opt-in on FIND_ISSUE_PLAN_REQUIRE_PRODUCED, armed only on the
+# `dev-groom` arm of dispatch_claude_pilot. Every case above runs unarmed and
+# is unchanged — that is the property the opt-in buys.
+# ============================================================================
+
+_fip_git_fixture() {
+    # A real git repo whose `origin/main` resolves, with no remote and no
+    # network: `update-ref refs/remotes/origin/main HEAD` is the whole trick.
+    #
+    # Deliberately NOT borrowing lib-dispatch-lib-groom-gate-fixtures.sh (a
+    # bare + `file://` clone pair): this suite is standalone, the mika#3178
+    # aggregate split is in flight, and a new coupling toward its libraries is
+    # precisely what must not be created now.
+    #
+    # Args: $1 = repo dir (already holding the files to commit).
+    local d="$1"
+    git -C "$d" init -q
+    git -C "$d" config user.email "fixture@example.invalid"
+    git -C "$d" config user.name "fixture"
+    git -C "$d" add -A
+    git -C "$d" commit -q -m "fixture: base commit standing in for origin/main"
+    git -C "$d" update-ref refs/remotes/origin/main HEAD
+}
+
+_fip_call() {
+    # The POST-FLIGHT'S OWN IDIOM, and the reason it is not `$(…)`: the two
+    # ledgers `_find_issue_plan` fills are globals, and a command substitution
+    # is a subshell, so a `$(…)` call reads them back empty at exactly the site
+    # built to annex them. That is the trap `_plan_provenance` documents, and it
+    # is why `PLAN_REFUTED_NOTE` had been inert since mika#2038. Measured here
+    # first: the cases below failed on an empty ledger across a `$(…)` and pass
+    # on a bare call. The answer comes back by name, in FIND_ISSUE_PLAN_PATH.
+    FIP_RC=0
+    _find_issue_plan >/dev/null 2>&1 || FIP_RC=$?
+    RESULT="${FIND_ISSUE_PLAN_PATH:-}"
+}
+
+echo
+echo "mika#3188 — AC1: the only plan of the ticket is inherited from main, the groom wrote nothing:"
+
+CASE_ROOT=$(fresh_root)
+INHERITED="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$INHERITED" "**Ticket:** mika issue#3178"
+_fip_git_fixture "$CASE_ROOT"
+
+WORKTREE_DIR="$CASE_ROOT"
+ISSUE_NUM=3178
+FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
+_fip_call
+
+assert_empty "inherited-only plan → no answer (not 'already committed')" "$RESULT"
+assert_empty "inherited-only plan → no stdout either" "$(_find_issue_plan 2>/dev/null || true)"
+if [ "$FIP_RC" -ne 0 ]; then
+    PASS=$((PASS + 1)); echo "  ✓ _find_issue_plan returns non-zero, so the post-flight declares a groom failure"
+else
+    FAIL=$((FAIL + 1)); echo "  ✗ _find_issue_plan returned 0 on an inherited-only plan"
+fi
+case "${FIND_ISSUE_PLAN_INHERITED:-}" in
+    *2026-11-28-001-test-3178-slice-3-plan.md*)
+        PASS=$((PASS + 1)); echo "  ✓ FIND_ISSUE_PLAN_INHERITED names the discarded file for the operator" ;;
+    *)
+        FAIL=$((FAIL + 1)); echo "  ✗ the ledger did not name the discard; got: '${FIND_ISSUE_PLAN_INHERITED:-}'" ;;
+esac
+
+# The ledger is a global, not a `local` — the post-flight reads it AFTER the
+# call to compose PLAN_INHERITED_NOTE. A `local` would leave the three annexed
+# notes permanently empty, and this assertion is what makes that redden.
+echo
+echo "mika#3188 — the same fixture, UNARMED, is unchanged (what the opt-in buys):"
+unset FIND_ISSUE_PLAN_REQUIRE_PRODUCED
+_fip_call
+assert_eq "unarmed → the inherited plan is still found, exactly as before" "$INHERITED" "$RESULT"
+assert_empty "unarmed → the inherited ledger stays empty" "${FIND_ISSUE_PLAN_INHERITED:-}"
+
+echo
+echo "mika#3188 — AC4: a plan this groom committed on the branch is still found:"
+
+CASE_ROOT=$(fresh_root)
+OLD_SLICE="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$OLD_SLICE" "**Ticket:** mika issue#3178"
+_fip_git_fixture "$CASE_ROOT"
+# This slice's plan: written AFTER the base commit, so absent from origin/main.
+NEW_SLICE="$CASE_ROOT/docs/plans/2026-11-29-002-test-3178-slice-4-plan.md"
+write_plan "$NEW_SLICE" "**Ticket:** mika issue#3178"
+git -C "$CASE_ROOT" add -A
+git -C "$CASE_ROOT" commit -q -m "docs(plans): slice 4 plan, committed on the dispatch branch"
+
+WORKTREE_DIR="$CASE_ROOT"
+ISSUE_NUM=3178
+FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
+_fip_call
+assert_eq "two plans, one inherited one committed here → the committed one wins" "$NEW_SLICE" "$RESULT"
+assert_eq "the global answer and stdout agree (four callers still read stdout)" \
+    "$NEW_SLICE" "$(_find_issue_plan 2>/dev/null || true)"
+case "${FIND_ISSUE_PLAN_INHERITED:-}" in
+    *2026-11-28-001-test-3178-slice-3-plan.md*)
+        PASS=$((PASS + 1)); echo "  ✓ the inherited sibling is still named in the ledger, even on success" ;;
+    *)
+        FAIL=$((FAIL + 1)); echo "  ✗ the inherited sibling was not recorded; got: '${FIND_ISSUE_PLAN_INHERITED:-}'" ;;
+esac
+
+echo
+echo "mika#3188 — AC4 variant: inherited THEN modified in the worktree is produced:"
+
+# The filter is on byte identity, not on existence on `main`. A groom that
+# revises an existing plan in place — which is what the re-groom of this very
+# ticket did — has produced it.
+CASE_ROOT=$(fresh_root)
+REVISED="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$REVISED" "**Ticket:** mika issue#3178"
+_fip_git_fixture "$CASE_ROOT"
+echo "rev 2: a line this groom added, so the blob differs from origin/main." >> "$REVISED"
+
+WORKTREE_DIR="$CASE_ROOT"
+ISSUE_NUM=3178
+FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
+_fip_call
+assert_eq "inherited then modified → found (identity of bytes, not of path)" "$REVISED" "$RESULT"
+assert_empty "a modified plan is not recorded as inherited" "${FIND_ISSUE_PLAN_INHERITED:-}"
+
+echo
+echo "mika#3188 — fail-open: no origin/main is a NON-measure, never a refusal:"
+
+# Risk 2 of the plan: this suite is not a git repo in its other cases, and a
+# shallow clone has no origin/main either. We refute on evidence, never on
+# absence — so discovery must behave exactly as it did before.
+CASE_ROOT=$(fresh_root)
+NO_GIT="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$NO_GIT" "**Ticket:** mika issue#3178"
+
+WORKTREE_DIR="$CASE_ROOT"
+ISSUE_NUM=3178
+FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
+_fip_call
+assert_eq "armed but no git repo at all → the plan is still found" "$NO_GIT" "$RESULT"
+assert_empty "a non-measure records no discard" "${FIND_ISSUE_PLAN_INHERITED:-}"
+
+# A git repo with no `origin/main` ref — the shallow-clone shape.
+CASE_ROOT=$(fresh_root)
+NO_MAIN="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$NO_MAIN" "**Ticket:** mika issue#3178"
+git -C "$CASE_ROOT" init -q
+git -C "$CASE_ROOT" config user.email "fixture@example.invalid"
+git -C "$CASE_ROOT" config user.name "fixture"
+git -C "$CASE_ROOT" add -A
+git -C "$CASE_ROOT" commit -q -m "fixture: committed, but no origin/main exists"
+
+WORKTREE_DIR="$CASE_ROOT"
+ISSUE_NUM=3178
+FIND_ISSUE_PLAN_REQUIRE_PRODUCED=1
+RESULT=$(_find_issue_plan 2>/dev/null || true)
+assert_eq "armed, git repo, no origin/main → the plan is still found" "$NO_MAIN" "$RESULT"
+
+echo
+echo "mika#3188 — the predicate itself (two arguments, no global read):"
+
+CASE_ROOT=$(fresh_root)
+PRED_PLAN="$CASE_ROOT/docs/plans/2026-11-28-001-test-3178-slice-3-plan.md"
+write_plan "$PRED_PLAN" "**Ticket:** mika issue#3178"
+_fip_git_fixture "$CASE_ROOT"
+
+if _plan_is_inherited_unchanged "$CASE_ROOT" "$PRED_PLAN"; then
+    PASS=$((PASS + 1)); echo "  ✓ identical to origin/main → 0"
+else
+    FAIL=$((FAIL + 1)); echo "  ✗ identical to origin/main returned non-zero"
+fi
+if _plan_is_inherited_unchanged "$CASE_ROOT" "/etc/hostname"; then
+    FAIL=$((FAIL + 1)); echo "  ✗ a path outside the worktree was called inherited"
+else
+    PASS=$((PASS + 1)); echo "  ✓ path outside the worktree → 1 (fail-open on a non-measure)"
+fi
+if _plan_is_inherited_unchanged "$CASE_ROOT" "$CASE_ROOT/docs/plans/absent-plan.md"; then
+    FAIL=$((FAIL + 1)); echo "  ✗ an unhashable (absent) file was called inherited"
+else
+    PASS=$((PASS + 1)); echo "  ✓ unhashable file → 1 (fail-open on a non-measure)"
+fi
+
+echo
+echo "mika#3188 — KTD1 structural guard: the grooming gate never asks this question:"
+
+# AC3's second half, asserted on the SHAPE of the code rather than on a run.
+# `_plan_provenance`'s doc-comment refuses to be a gate condition — a ticket
+# that was legitimately groomed and whose PR merged also carries its plan on
+# `main`, so blocking the gate on inheritance would re-strand exactly the
+# tickets the gate exists to protect. That refusal stays right, and this
+# assertion is what keeps a future refactor from quietly pulling the filter
+# into the gate. It lands WITH the change it guards: a guard that arrives
+# afterwards guards nothing.
+#
+# SCOPE IS BOUNDED, and the maintenance note above `_plan_provenance` in
+# dispatch-lib.sh says so: a redirection through a function-name variable, an
+# `eval`, or a rename of `_find_issue_plan` would all pass through here without
+# the KTD1 contract being honoured; a rename of `_plan_provenance` would redden
+# it with no defect present. If KTD1 evolves, update this assertion or remove
+# it with its reason written down — never let it pass in silence.
+GATE_BODY=$(declare -f _committed_plan_on_branch)
+case "$GATE_BODY" in
+    *_find_issue_plan*)
+        FAIL=$((FAIL + 1)); echo "  ✗ _committed_plan_on_branch now calls _find_issue_plan — the gate inherited the producer's question (KTD1)" ;;
+    *)
+        PASS=$((PASS + 1)); echo "  ✓ _committed_plan_on_branch does not call _find_issue_plan" ;;
+esac
+
+PROV_BODY=$(declare -f _plan_provenance)
+case "$PROV_BODY" in
+    *_find_issue_plan*)
+        FAIL=$((FAIL + 1)); echo "  ✗ _plan_provenance now calls _find_issue_plan (KTD1)" ;;
+    *)
+        PASS=$((PASS + 1)); echo "  ✓ _plan_provenance does not call _find_issue_plan" ;;
+esac
+case "$PROV_BODY" in
+    *FIND_ISSUE_PLAN_REQUIRE_PRODUCED*)
+        FAIL=$((FAIL + 1)); echo "  ✗ _plan_provenance reads the arming global — it describes, it must never decide (KTD1)" ;;
+    *)
+        PASS=$((PASS + 1)); echo "  ✓ _plan_provenance does not read FIND_ISSUE_PLAN_REQUIRE_PRODUCED" ;;
+esac
+case "$PROV_BODY" in
+    *"return 1"*)
+        FAIL=$((FAIL + 1)); echo "  ✗ _plan_provenance now refuses — it describes, never decides (KTD1)" ;;
+    *)
+        PASS=$((PASS + 1)); echo "  ✓ _plan_provenance still has no refusal path" ;;
+esac
+
+# Restore the shared root and disarm, so anything appended later starts clean.
+unset FIND_ISSUE_PLAN_REQUIRE_PRODUCED
+WORKTREE_DIR="$TMPROOT"
+
+# ============================================================================
 # Summary
 # ============================================================================
 
