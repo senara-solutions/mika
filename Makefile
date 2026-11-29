@@ -191,6 +191,7 @@ test: ## Run all tests
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_branch_resume_2976.sh
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_unparsed_retry_2996.sh
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_launch_gate_3121.sh
+	@bash skills/bundled/_shared/tests/test_dispatch_lib_groom_inherited_plan_3188.sh
 	@bash skills/bundled/_shared/tests/test_rescue_closes_guard.sh
 	@bash skills/bundled/_shared/tests/test_rescue_pipeline_verified.sh
 	@bash skills/bundled/_shared/tests/test_handler_crash_step.sh
@@ -292,6 +293,11 @@ test-dispatch-lib: ## Run the dispatch-lib assertion suites (mika#1772 wired it 
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_branch_resume_2976.sh
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_unparsed_retry_2996.sh
 	@bash skills/bundled/_shared/tests/test_dispatch_lib_launch_gate_3121.sh
+	# mika#3188 vol 2/2 — le post-vol et la boucle de groom sur un plan hérité
+	# de `main`. Câblage direct, aucune entrée dans `scripts/suite-wiring.tsv` :
+	# la comparaison du lint est bidirectionnelle, et une entrée pour une suite
+	# que la CI atteint échoue.
+	@bash skills/bundled/_shared/tests/test_dispatch_lib_groom_inherited_plan_3188.sh
 	# mika#3179 — et le gel qui rend la règle ci-dessus opposable AVANT la CI :
 	# le lint refuse toute croissance de l'agrégat et nomme le geste (une suite
 	# neuve sous `tests/`) plutôt que l'allowlist que `Secret Scan` suggère.
