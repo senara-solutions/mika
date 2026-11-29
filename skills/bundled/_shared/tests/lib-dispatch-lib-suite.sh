@@ -158,6 +158,18 @@ if [ -f "$M2194_TSV" ]; then
     M2194_DECLARED=$(grep -cv '^[[:space:]]*\(#\|$\)' "$M2194_TSV" || true)
 fi
 
+# LA SOURCE DE `_set_up_worktree` QUE DEUX FAMILLES SCANNENT (mika#3178, vol 6).
+# Même cas que les trois blocs ci-dessus : née dans l'agrégat à sa l. 13005
+# (famille 18, partie au vol 5), elle est lue par la famille 19 à sa l. 14266,
+# qui bâtit `T2693_GROOM_BLOCK` en la filtrant. Extraite seule, la famille 19
+# meurt sur `T2636_SUW_SRC: unbound variable` sous `set -u`. Le vol 5 l'avait
+# déjà promue avant de retirer la 19 de son périmètre ; le vol 6 la reprend.
+# Elle lit `DISPATCH_LIB`, posé ci-dessus : la promotion est d'une ligne.
+# Copiée mot pour mot de l'agrégat ; sa ligne d'origine y RESTE en place, où la
+# ré-assignation est sans effet — c'est ce qui garde le `diff` d'AC3 exact.
+# shellcheck disable=SC2034  # lue par les blocs déplacés, pas par ce fichier
+T2636_SUW_SRC=$(sed -n '/^_set_up_worktree() {/,/^}/p' "$DISPATCH_LIB")
+
 assert_eq() {
     local label="$1" expected="$2" actual="$3"
     if [ "$expected" = "$actual" ]; then

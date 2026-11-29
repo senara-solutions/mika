@@ -157,3 +157,52 @@ _t2178_after() {
 _mika2496_logical_invocations() {
     grep -vE '^[[:space:]]*#' "$1" | sed -e :a -e '/\\$/N; s/\\\n/ /; ta'
 }
+
+# AJOUT DU VOL 6 : `_t2636_field`, le découpeur de champ des sondes de borne.
+# Née dans l'agrégat à ses l. 13171-13172 (famille 18, partie au vol 5), elle
+# est lue par la famille 19 (l. 14115, 14296-14297, 14300…) et par la famille 21.
+# Même classe discrète que `_t2178_after` ci-dessus : l'appel vit dans une
+# substitution de commande, dont l'échec rend une chaîne vide au lieu de tuer la
+# suite — l'écart se lit sur le compteur `FAIL`, jamais sur une absence de sortie.
+# Plage d'origine, à la base 1d86254e, extraite par `sed -n '13171,13172p'`
+# (mika#3178 D1(a), permission claude-pilot#328) — mot pour mot par construction :
+# son commentaire d'intention et la fonction. La l. 13173 définit `_t2636_err()`,
+# HORS plage : aucune des deux familles ne l'appelle (mesuré au groom).
+# Aucune assertion, aucun `echo` de section : la sourcer ne compte rien.
+# Le champ 3 est du stderr libre — multiligne, pouvant contenir des `|`.
+_t2636_field() { printf '%s' "$2" | head -1 | cut -d'|' -f"$1"; }
+
+# SECOND AJOUT DU VOL 6 : les deux corps d'architecte ILLISIBLES que la sonde de
+# relance de la famille 24 rejoue. Nées dans l'agrégat aux l. 6276-6278
+# (famille 8, partie au vol 3) et l. 14647 (famille 20, partie au vol 5), elles
+# sont lues par `_groom_retry_plan_probe_2996` à ses l. 82 et 88.
+# Symptôme mesuré au lancement de la suite, et c'est la classe DISCRÈTE : la
+# sonde tourne dans un sous-shell, `set -u` l'y tue sur `UNPARSED_1772: unbound
+# variable`, le stderr est avalé par le `2>&1` de l'appel, et la suite rend
+# `arch_calls=1` au lieu de 3 — 27 FAIL, aucun message de cause. Le compteur
+# disait « la sonde n'a pas mené la boucle jusqu'à la relance », ce qui est vrai
+# et ne nomme pas pourquoi.
+# Plages d'origine, à la base 1d86254e, extraites par `sed -n 'N,Mp'` (mika#3178
+# D1(a), permission claude-pilot#328) — mot pour mot par construction :
+#   - l. 6271-6278 : `UNPARSED_1772` et son commentaire de vérification contre
+#     les quatorze patrons de `_parse_disposition_fuzzy` (famille 8) ;
+#   - l. 14641-14647 : `M2641_UNREADABLE` et son commentaire de vérification
+#     contre les cinq tiers de `_parse_verdict` (famille 20).
+# Aucune assertion, aucun `echo` de section : les sourcer ne compte rien. Leurs
+# lignes d'origine RESTENT en place dans les suites des familles 8 et 20, où la
+# ré-assignation est sans effet — c'est ce qui garde leur `diff` d'AC3 exact.
+# Architect prose that is genuinely unparsable: no `Disposition:` line, no
+# `Verdict:` line, and none of the fourteen paraphrase patterns tier 2 matches.
+# Checked against `_parse_disposition_fuzzy` — a body that accidentally said
+# "proceed" or "revise" would be parsed, and the fixture would replay a
+# different class than the one it names.
+UNPARSED_1772='I have read the document end to end. The framing is coherent and the
+acceptance criteria tie back to the ticket. My notes on section three are
+minor and mostly editorial. Nothing in here surprises me.'
+# Le verbatim du ticket. Vérifié contre les cinq tiers de `_parse_verdict` :
+# ni `escalate`/`cannot approve`/`human review needed`/`fundamental issues
+# remain`, ni `groomed`/`approved`/`plan is ready`/`ship it`/`no remaining
+# concerns` — le texte est en français, donc le fuzzy ne matche rien et le
+# verdict est VIDE. Sans cette vérification la fixture rejouerait une autre
+# classe que celle qu'elle nomme.
+M2641_UNREADABLE='Je relis le plan révisé mika#2617 pour second passe. Analyse en cours des contrats de sortie et de la résolution des 12 rectifications.'
