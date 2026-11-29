@@ -4951,6 +4951,37 @@ _seed_worktree_settings_allowlist() {
 # (KTD1). Its only job is to stop the caller claiming the branch committed
 # something it inherited.
 #
+# ─────────────────────────────────────────────────────────────────────────────
+# MAINTENANCE — un garde-fou structurel surveille cette fonction (mika#3188).
+#
+# Il vit dans `skills/bundled/_shared/tests/test_find_issue_plan.sh`, section
+# « KTD1 structural guard », et il affirme quatre choses sur le CORPS de cette
+# fonction et sur celui de `_committed_plan_on_branch` ci-dessous :
+#
+#   * ni l'une ni l'autre n'appelle `_find_issue_plan` ;
+#   * celle-ci ne lit pas `FIND_ISSUE_PLAN_REQUIRE_PRODUCED` ;
+#   * celle-ci n'a aucun `return 1` — elle décrit, elle ne décide jamais.
+#
+# Pourquoi : mika#3188 a mis un filtre d'héritage chez le PRODUCTEUR du callout
+# (`_find_issue_plan`, armé au seul bras `dev-groom`). Ce filtre n'a RIEN à
+# faire ici — c'est le refus écrit au-dessus, et il reste juste. Le garde-fou
+# est ce qui empêche un futur refactor de l'y tirer en silence.
+#
+# PORTÉE BORNÉE, et il faut la connaître avant de s'y fier. L'assertion est du
+# pattern-matching sur `declare -f`. Elle attrape le refactor qu'elle vise ;
+# elle ne prétend pas plus. Passent à travers sans que KTD1 soit respecté : une
+# redirection via une variable de nom de fonction, un `eval`, ou un renommage de
+# `_find_issue_plan`. Et un renommage de `_plan_provenance` la fait rougir sans
+# qu'il y ait de défaut.
+#
+# SI LE CONTRAT KTD1 ÉVOLUE : mettre l'assertion à jour, ou la retirer avec sa
+# raison écrite. Jamais la laisser passer en silence.
+#
+# Cette note est AU-DESSUS du corps, pas dedans : le corps est précisément ce
+# que le garde-fou inspecte, donc une ligne écrite à l'intérieur entrerait dans
+# la chaîne comparée.
+# ─────────────────────────────────────────────────────────────────────────────
+#
 # Args: $1 = sub-repo dir, $2 = branch, $3 = plan path (repo-relative).
 _plan_provenance() {
     local sub_repo_dir="$1" branch="$2" candidate="$3"
@@ -5023,6 +5054,11 @@ _plan_provenance() {
 #   (b) un préfixe de dépôt ÉTRANGER résout désormais (`mika-cloud/docs/…` sur
 #       un ticket de `mika`) — élargissement borné par la liaison mika#2034 :
 #       l'en-tête du plan nommerait `mika-cloud#220`, donc la porte ne tire pas.
+#
+# MAINTENANCE — le garde-fou structurel de mika#3188 couvre aussi cette
+# fonction : son corps ne doit pas appeler `_find_issue_plan`. Portée, raison et
+# procédure si le contrat KTD1 évolue : voir la note au-dessus de
+# `_plan_provenance` (:4939).
 _committed_plan_on_branch() {
     local sub_repo_dir="$1" branch="$2" issue_body="$3" repo="$4"
     # mika#2034: the target issue, optional and defaulted, so the four existing
