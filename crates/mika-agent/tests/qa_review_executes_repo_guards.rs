@@ -624,6 +624,288 @@ fn mika2926_le_plafond_annonce_par_le_prompt_est_celui_du_moteur() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// mika#3197 — la plage d'un avis se lit dans `.vulnerabilities[]`, jamais au
+// premier niveau.
+//
+// Sur la route `/advisories`, `vulnerable_version_range` lu au premier niveau
+// d'un avis rend `null` sur TOUS les avis de TOUS les paquets (mesuré le
+// 2026-11-30 sur `tokio`). L'étape 5 demandait ensuite de juger l'intersection
+// avec le saut `<old> → <new>` : impossible avec une plage nulle. Les deux
+// issues produites étaient fausses par construction — un `hold[review]` faux
+// positif, ou un `pass` déduit de l'ANNÉE de publication de l'avis.
+//
+// Ces scans lisent le prompt comme du texte et ne prouvent rien de ce que le
+// modèle en fait ; la moitié comportementale est la paire de fixtures de
+// calibration du vol 2. Ce qu'ils ferment est la classe de régression : la
+// lecture au premier niveau qui revient, le jugement sur une seule entrée
+// appariée, la déduction par date, ou une ligne de rapport qui compte des avis
+// sans citer la plage qui la justifie.
+// ---------------------------------------------------------------------------
+
+/// La ligne `run_gh` de l'étape 5 — celle qui porte la requête d'avis et son
+/// `--jq`. Extraite plutôt que cherchée dans le fichier entier : le prompt
+/// *parle* de `vulnerable_version_range` ailleurs (c'est le sujet de la
+/// correction), et un `contains` global lirait cette prose comme la requête
+/// — la classe de faux positif mesurée sur le Signal S de mika#2050.
+fn advisory_query_line(prompt: &str) -> &str {
+    let lines: Vec<&str> = prompt
+        .lines()
+        .filter(|l| l.contains("\"--jq\"") && l.contains("/advisories?ecosystem="))
+        .collect();
+
+    assert_eq!(
+        lines.len(),
+        1,
+        "l'étape 5 doit porter EXACTEMENT une ligne de requête d'avis avec son \
+         `--jq` (mika#3197). Trouvé {} : une seconde requête est une seconde \
+         réponse à « où se lit la plage ? », et c'est la divergence que ce vol \
+         ferme.\nlignes lues : {lines:?}",
+        lines.len()
+    );
+
+    lines[0]
+}
+
+/// La région de l'étape 5, bornée par l'étape 5b. Les règles d'AC1 et d'AC2
+/// doivent vivre LÀ — à l'endroit où le modèle lit la requête — et pas dans une
+/// annexe qu'il atteindra après avoir déjà conclu.
+fn step_5(prompt: &str) -> &str {
+    prompt
+        .split_once("5. **Independent GitHub Advisory Database query")
+        .expect(
+            "qa-review-dependabot/system_prompt.md ne porte plus l'étape 5 \
+             (mika#3197). Tous les scans ci-dessous la visent ; établissez où \
+             vit la requête d'avis AVANT de toucher ces tests.",
+        )
+        .1
+        .split_once("5b. **Major-version jump")
+        .expect("l'étape 5 doit rester avant l'étape 5b, qui lit son résultat")
+        .0
+}
+
+/// Le bloc `DEP-REVIEW:` de l'étape 7 — la ligne de rapport d'AC1 seconde
+/// phrase.
+fn dep_review_block(prompt: &str) -> &str {
+    prompt
+        .split_once("   DEP-REVIEW:")
+        .expect(
+            "qa-review-dependabot/system_prompt.md ne porte plus le gabarit du \
+             bloc `DEP-REVIEW:` (mika#1729 AC5). C'est le signal « présent et \
+             nommé » du verdict ; sans lui la revue ne rapporte plus rien de ce \
+             qu'elle a lu.",
+        )
+        .1
+        .split_once("   Signal:")
+        .expect("le gabarit doit garder sa ligne `Signal:`, qui le termine")
+        .0
+}
+
+/// **AC1 — la requête lit la plage là où elle vit.**
+///
+/// `.vulnerabilities[]` porte une entrée par paquet touché, avec
+/// `.package.name`, `.vulnerable_version_range` et `.first_patched_version`. Les
+/// trois termes sont nécessaires : sans le filtre sur `.package.name`, un avis
+/// couvrant plusieurs paquets rend les plages des *autres* paquets ; sans
+/// `first_patched_version`, le rapport ne peut pas dire quelle version lève un
+/// blocage.
+#[test]
+fn mika3197_la_requete_davis_lit_la_plage_dans_vulnerabilities() {
+    let prompt = qa_review_dependabot_prompt();
+    assert_step_1_6_exists(&prompt);
+    let query = advisory_query_line(&prompt);
+
+    for term in [
+        ".vulnerabilities[]",
+        "select(.package.name ==",
+        "first_patched_version",
+    ] {
+        assert!(
+            query.contains(term),
+            "la requête d'avis de l'étape 5 ne porte plus `{term}` \
+             (mika#3197).\n\
+             Sur la route `/advisories`, la plage vit dans `.vulnerabilities[]` \
+             — une entrée par paquet touché — et nulle part ailleurs. Une \
+             requête qui ne la filtre pas sur `.package.name` rend les plages \
+             des autres paquets de l'avis ; une requête sans \
+             `first_patched_version` ne peut pas dire quelle version lève le \
+             blocage.\nligne lue : {query}"
+        );
+    }
+}
+
+/// **AC1, direction régression — la lecture au premier niveau ne revient pas.**
+///
+/// C'est la forme exacte qui a produit le défaut : une projection de premier
+/// niveau qui *compile* en `jq`, rend un objet bien formé, et dont le champ vaut
+/// `null` sur chaque avis. L'échec est silencieux — la revue ne voit pas une
+/// erreur, elle voit une plage absente, et conclut par un autre chemin.
+#[test]
+fn mika3197_la_requete_davis_ne_lit_plus_la_plage_au_premier_niveau() {
+    let prompt = qa_review_dependabot_prompt();
+    assert_step_1_6_exists(&prompt);
+    let query = advisory_query_line(&prompt);
+
+    let nested = query.find(".vulnerabilities[]").unwrap_or_else(|| {
+        panic!(
+            "la requête ne descend plus dans `.vulnerabilities[]` (mika#3197).\n\
+             ligne lue : {query}"
+        )
+    });
+    let first_range = query.find("vulnerable_version_range").unwrap_or_else(|| {
+        panic!(
+            "la requête ne lit plus de plage du tout (mika#3197).\n\
+             ligne lue : {query}"
+        )
+    });
+
+    assert!(
+        nested < first_range,
+        "la requête d'avis lit `vulnerable_version_range` AVANT d'être descendue \
+         dans `.vulnerabilities[]` (mika#3197).\n\
+         Au premier niveau de la route `/advisories` ce champ vaut `null` sur \
+         **tous** les avis de **tous** les paquets — mesuré le 2026-11-30 sur \
+         `tokio`, et le contrôle sur un paquet sans rapport rend le même `null`. \
+         La requête se compile, rend un objet bien formé, et la revue conclut \
+         ensuite par la date de publication.\nligne lue : {query}"
+    );
+}
+
+/// **R5 — la quantification est la moitié du correctif qu'un relecteur manque.**
+///
+/// Un paquet porte **plusieurs** entrées dans `.vulnerabilities[]` d'un même
+/// avis : une par branche de maintenance, et les plages sont disjointes.
+/// GHSA-rr8g-9fpq-6wmg en porte trois pour `tokio` — `>= 1.44.0, < 1.44.2`,
+/// `>= 0.2.5, < 1.38.2`, `>= 1.39.0, < 1.43.1`. Un prompt qui dirait « lis la
+/// plage dans `.vulnerabilities[]` » sans dire « contre **chaque** entrée
+/// appariée » passerait le scan précédent tout en réintroduisant un faux négatif
+/// sur les avis multi-branches — la famille la plus courante sur les paquets
+/// matures, qui sont ceux que Dependabot bouge.
+#[test]
+fn mika3197_lintersection_se_juge_contre_chaque_entree_appariee() {
+    let prompt = qa_review_dependabot_prompt();
+    assert_step_1_6_exists(&prompt);
+    let step_5 = step_5(&prompt);
+
+    assert!(
+        step_5.contains("at least one"),
+        "l'étape 5 ne dit plus qu'**au moins une** entrée appariée qui recoupe \
+         le saut suffit à bloquer (mika#3197 R5).\n\
+         Sans ce quantificateur, un modèle juge la PREMIÈRE entrée et s'arrête. \
+         GHSA-rr8g-9fpq-6wmg porte trois plages disjointes pour `tokio` \
+         (`>= 1.44.0, < 1.44.2`, `>= 0.2.5, < 1.38.2`, \
+         `>= 1.39.0, < 1.43.1`) : la première lue décide alors d'un avis que les \
+         deux autres couvrent."
+    );
+    assert!(
+        step_5.contains("every matched entry"),
+        "l'étape 5 ne dit plus que l'avis n'est informationnel que quand \
+         **toutes** les entrées appariées s'arrêtent hors du saut (mika#3197 \
+         R5).\n\
+         C'est la face complémentaire du quantificateur : sans elle, « aucune \
+         entrée ne recoupe » et « l'entrée que j'ai lue ne recoupe pas » sont \
+         indistinguables dans le verdict."
+    );
+    assert!(
+        step_5.contains("GHSA-rr8g-9fpq-6wmg"),
+        "l'étape 5 ne cite plus l'avis multi-branches mesuré \
+         (GHSA-rr8g-9fpq-6wmg, trois entrées `tokio` aux plages disjointes, \
+         mika#3197).\n\
+         Sans le cas mesuré, la règle de quantification se lit comme une \
+         précaution ; avec lui, elle se lit comme une mesure — et un modèle qui \
+         pèse une précaution contre l'économie d'un pas d'outil n'a aucune \
+         raison de préférer la précaution."
+    );
+}
+
+/// **AC2 — la déduction indirecte est interdite, et la plage absente reste un
+/// `hold` motivé.**
+///
+/// Les deux puces ne sont pas redondantes. La première ferme le faux négatif
+/// mesuré : sur la PR du 2026-11-30, la revue a écrit « likely outside delta »
+/// d'après l'**année de publication** de l'avis, pour les paquets dont elle
+/// n'avait pas de plage. La seconde ferme ce que la correction de la requête ne
+/// ferme pas : une plage encore absente *après* correction — paquet hors de
+/// `.vulnerabilities[]`, entrée sans plage — change la cause du `hold`, pas sa
+/// légitimité.
+#[test]
+fn mika3197_le_prompt_interdit_de_conclure_hors_plage_par_la_date() {
+    let prompt = qa_review_dependabot_prompt();
+    assert_step_1_6_exists(&prompt);
+    let step_5 = step_5(&prompt);
+
+    for term in ["publication date", "current version"] {
+        assert!(
+            step_5.contains(term),
+            "l'étape 5 n'interdit plus de conclure « hors plage » d'après \
+             `{term}` (mika#3197 AC2).\n\
+             C'est le faux négatif mesuré le 2026-11-30 : faute de plage, la \
+             revue a déduit « likely outside delta » de l'ANNÉE de publication \
+             de l'avis. Seule une plage lue autorise un jugement \
+             d'intersection ; la date n'en est pas une approximation, elle n'en \
+             dit rien."
+        );
+    }
+
+    assert!(
+        step_5.contains("hold[review]"),
+        "l'étape 5 ne relie plus une plage absente à un `hold[review]` \
+         (mika#3197 AC2, seconde phrase).\n\
+         Après correction de la requête, `ranges` peut encore être vide — paquet \
+         absent de `.vulnerabilities[]`, ou entrée sans plage. Sans cette puce, \
+         la correction de la requête transformerait la CAUSE du `hold` sans \
+         rien dire de sa légitimité, et le repli naturel serait un `pass`."
+    );
+    assert!(
+        step_5.contains("`ghsa_id`"),
+        "le repli sur plage absente ne cite plus le `ghsa_id` (mika#3197 AC2).\n\
+         Un `hold[review]` qui ne nomme pas l'avis qu'il n'a pas pu lire n'est \
+         pas motivé : l'opérateur ne peut ni le vérifier ni le lever."
+    );
+}
+
+/// **AC1 seconde phrase — la ligne de rapport cite la plage lue.**
+///
+/// Elle comptait des avis (« clean (0 advisories in delta) »). Une ligne qui
+/// compte sans citer est exactement l'instrument qui a laissé passer la
+/// déduction par date : sur la PR observée elle aurait écrit « clean » avec une
+/// plage nulle derrière, et rien dans le verdict n'aurait permis de le voir.
+#[test]
+fn mika3197_la_ligne_de_rapport_cite_la_plage_lue() {
+    let prompt = qa_review_dependabot_prompt();
+    assert_step_1_6_exists(&prompt);
+    let block = dep_review_block(&prompt);
+
+    for term in ["vulnerable_version_range", "first_patched_version"] {
+        assert!(
+            block.contains(term),
+            "le gabarit `DEP-REVIEW:` ne cite plus `{term}` (mika#3197 AC1).\n\
+             Une ligne de rapport qui COMPTE des avis sans CITER la plage qui \
+             la justifie est l'instrument qui a laissé passer le défaut : elle \
+             aurait écrit « clean » avec une plage nulle derrière, et le verdict \
+             n'aurait rien montré."
+        );
+    }
+
+    let clean_lines: Vec<&str> = block.lines().filter(|l| l.contains("clean")).collect();
+    assert!(
+        !clean_lines.is_empty(),
+        "le gabarit `DEP-REVIEW:` ne porte plus d'issue saine (mika#3197).\n\
+         Ce scan contraint la FORME du mot `clean`, il ne le supprime pas : sans \
+         lui l'assertion ci-dessous devient vraie par vacuité."
+    );
+    for line in &clean_lines {
+        assert!(
+            line.contains("range"),
+            "le mot `clean` est écrivable dans le gabarit `DEP-REVIEW:` sans les \
+             plages qui le justifient (mika#3197 AC1).\n\
+             `clean (0 advisories in delta)` est la forme d'origine : un compte, \
+             sans la lecture qui le fonde. Le mot ne doit pouvoir s'écrire qu'à \
+             côté des plages lues.\nligne lue : {line}"
+        );
+    }
+}
+
 /// mika#2926 R3 — l'exploration par `run_shell` est bornée, et la borne dit
 /// quoi faire au plafond.
 ///
