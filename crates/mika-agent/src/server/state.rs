@@ -222,6 +222,24 @@ pub struct AppState {
     /// can spawn a worker with a child token. Cancelled at server shutdown
     /// alongside `kg_shutdown_token`.
     pub webhook_queue_shutdown: tokio_util::sync::CancellationToken,
+    /// Annulé au début de la fermeture gracieuse — jeton d'**enfant** de
+    /// `kg_shutdown_token`, donc littéralement « le même signal d'annulation que
+    /// les ticks KG » (mika#3194 AC1), et non un quatrième frère qu'un futur
+    /// éditeur pourrait oublier d'annuler. Le seul site d'annulation reste
+    /// `kg_shutdown_token.cancel()`, première instruction de la closure de
+    /// `with_graceful_shutdown`.
+    ///
+    /// C'est le **premier** jeton d'arrêt visible depuis un handler HTTP : les
+    /// trois frères sont des locales de `run_server`, et `webhook_queue_shutdown`
+    /// ci-dessus n'est lu que pour engendrer des jetons d'enfant de worker.
+    /// Avant ce champ, aucun handler ne pouvait savoir que l'arrêt était en
+    /// cours — et un flux SSE qui ne le sait pas retient le processus entier,
+    /// parce qu'`axum::serve` attend la fin de chaque connexion.
+    ///
+    /// **Son seul lecteur est [`crate::server::sse_shutdown::until_shutdown`]**,
+    /// par lequel passe tout flux SSE du serveur ; une garde structurelle de ce
+    /// module le tient, allowlist livrée vide.
+    pub sse_shutdown: tokio_util::sync::CancellationToken,
     /// Permission-decision coordination surface (mika#1733 sub-C AC1). Shared
     /// broadcast channel + pending-decision map. See
     /// `crates/mika-agent/docs/permission-decision-protocol-2026-07-06.md § AC1`.

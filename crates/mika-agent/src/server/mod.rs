@@ -29,6 +29,7 @@ pub mod permissions_stream;
 pub mod ready_label_handler;
 pub mod rewind;
 pub mod sessions;
+pub(crate) mod sse_shutdown;
 pub mod state;
 pub mod sync_debounce;
 pub mod tasks_stream;
@@ -1990,6 +1991,12 @@ pub async fn run_server(settings: &Settings) -> Result<()> {
         webhook_queue_audit_last: Arc::new(dashmap::DashMap::new()),
         a2a_queue_audit_last: Arc::new(dashmap::DashMap::new()),
         webhook_queue_shutdown: webhook_queue_shutdown.clone(),
+        // Jeton d'ENFANT, et non un quatrième frère (mika#3194 AC1) : la
+        // propagation parent → enfant fait que le `kg_shutdown_token.cancel()`
+        // de la closure de `with_graceful_shutdown` ci-dessous annule les flux
+        // SSE sans qu'une ligne y soit ajoutée. L'ordre de naissance le permet —
+        // `kg_shutdown_token` naît bien avant cet `AppState`.
+        sse_shutdown: kg_shutdown_token.child_token(),
         permissions_channel: Arc::new(permissions_stream::PermissionsChannel::new()),
         task_events_channel,
         team_launcher: Arc::new(state::SpiritTeamLauncher {
@@ -2295,6 +2302,14 @@ pub async fn run_server(settings: &Settings) -> Result<()> {
             // Signal KG background tasks to stop cooperatively. They check
             // this between iterations and between per-entity LLM calls,
             // so worst-case latency is one LLM call (~1-2s).
+            //
+            // Ce `cancel()` annule AUSSI, par propagation parent → enfant,
+            // l'`AppState.sse_shutdown` qui termine tous les flux SSE
+            // (mika#3194 AC1). Aucune ligne n'est à ajouter ici pour cela, et
+            // c'est le but : un quatrième jeton frère aurait été un quatrième
+            // endroit où l'oublier. Sans cette terminaison, un client qui garde
+            // un flux ouvert — les cinq TUI de la boucle le font en permanence —
+            // retient `axum::serve`, qui attend la fin de chaque connexion.
             kg_shutdown_token.cancel();
             // Cancel the webhook drain workers cooperatively (mika#1870); their
             // select! loops break on the next poll.
@@ -2562,6 +2577,11 @@ mod tests {
             webhook_queue_audit_last: Arc::new(dashmap::DashMap::new()),
             a2a_queue_audit_last: Arc::new(dashmap::DashMap::new()),
             webhook_queue_shutdown: CancellationToken::new(),
+            // Un jeton racine ici, et non un enfant : un test de serveur n'a
+            // pas de ticks KG à embarquer, et le test d'AC1 annule celui-ci
+            // depuis la closure de son propre `with_graceful_shutdown` — ce qui
+            // reproduit la propagation de la production sans la monter.
+            sse_shutdown: CancellationToken::new(),
             permissions_channel: Arc::new(permissions_stream::PermissionsChannel::new()),
             task_events_channel: Arc::new(tasks_stream::TaskEventsChannel::new()),
             // La valeur de production (mika#1727 V4-a) : elle ne lance rien
