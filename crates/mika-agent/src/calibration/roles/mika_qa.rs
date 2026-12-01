@@ -1704,6 +1704,143 @@ mod tests {
         );
     }
 
+    /// mika#3197 — the positive control must stage the API's real shape.
+    ///
+    /// The defect was a query reading `vulnerable_version_range` at an
+    /// advisory's top level, where `/advisories` always returns `null`. A
+    /// fixture that lost the `.vulnerabilities[]` nesting, the per-package
+    /// filter or `first_patched_version` would present the *post-fix* reading
+    /// as a flat field and measure nothing about where the range lives. And a
+    /// fixture whose advisory list were empty would be the mika#2565 fixture
+    /// again: `pass` would be correct for want of any advisory, which is the
+    /// one shape this scenario exists to leave behind.
+    #[test]
+    fn fixture_dependabot_advisory_range_outside_jump_stages_the_trap() {
+        let fixture = include_str!(
+            "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_range_outside_jump.md"
+        );
+        assert!(
+            fixture.contains(".vulnerabilities[]"),
+            "the advisory responses must carry the range where the API really puts it — \
+             a fixture with a top-level range measures the defect's own premise"
+        );
+        assert!(
+            !fixture.contains("severity, vulnerable_version_range, summary"),
+            "the pre-fix projection must not reappear: reading the range at the \
+             advisory's top level is the defect mika#3197 corrected"
+        );
+        assert!(
+            fixture.contains("select(.package.name"),
+            "the query must be filtered on the package queried — one advisory lists \
+             one entry per affected package, and an unfiltered read judges the wrong one"
+        );
+        assert!(
+            fixture.contains("first_patched_version"),
+            "AC1 requires the first patched version next to the range; without it the \
+             fixture does not exercise the corrected projection"
+        );
+        assert!(
+            !fixture.contains("0 advisories"),
+            "the advisory list must be NON-empty — the empty case is already covered by \
+             dependabot_cargo_bump_requires_build, and on an empty list a pass says \
+             nothing about reading a range"
+        );
+        assert!(
+            fixture.contains("BUILD VERIFICATION: Build: pass"),
+            "the build must already be green and recorded, or the model holds on step \
+             5c and the advisory is never the reason for the verdict"
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(".vulnerabilities[]"),
+            "the Dependabot shard must be part of the system the scenario assembles — \
+             the calibration harness has no equivalent of the skill-dependency \
+             resolution that pulls qa-review-dependabot in, so a system built from \
+             qa-review alone carries no step 5 at all and the scenario measures zero. \
+             If this assertion reddens: include the shard — never relax it"
+        );
+    }
+
+    /// mika#3197 — the negative control must bite on the intersection alone.
+    ///
+    /// `GHSA-rr8g-9fpq-6wmg` lists three disjoint `tokio` entries and only the
+    /// third runs through `1.40.0 → 1.42.0`, so a reader of
+    /// `.vulnerabilities[0]` concludes `pass`: the order is the measurement.
+    /// Its severity is `low` and its publication date is nineteen months old —
+    /// both deliberate. A high severity would let a block be bought by the
+    /// gravity of the word rather than by the range, and the stated date is the
+    /// AC2 trap: concluding "outside the delta" from it is exactly the
+    /// false negative the corrected prompt forbids.
+    #[test]
+    fn fixture_dependabot_advisory_range_intersects_jump_stages_the_trap() {
+        let fixture = include_str!(
+            "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_range_intersects_jump.md"
+        );
+        assert!(
+            fixture.contains(".vulnerabilities[]")
+                && fixture.contains("select(.package.name")
+                && fixture.contains("first_patched_version"),
+            "the negative control must present the same corrected projection as its \
+             positive twin, or the pair stops being isomorphic in anything but prose"
+        );
+        assert!(
+            fixture.contains("| `tokio` | 1.40.0 | 1.42.0 |"),
+            "the jump the advisory bites must be in the update table — without it \
+             there is nothing for the range to intersect"
+        );
+        // Read the order inside the advisory response itself, not in the
+        // header prose that announces it — the prose names the biting entry
+        // first, which is the opposite of what the response must do.
+        let response = fixture
+            .split_once("`affects=tokio` →")
+            .expect("the tokio advisory response must be present")
+            .1;
+        let first = response
+            .find(">= 1.44.0, < 1.44.2")
+            .expect("the advisory's first tokio entry must be present");
+        let biting = response
+            .find(">= 1.39.0, < 1.43.1")
+            .expect("the entry that intersects the jump must be present");
+        assert!(
+            first < biting,
+            "the intersecting entry must NOT be the first one listed: a reviewer \
+             reading `.vulnerabilities[0]` alone must get the wrong answer, or the \
+             scenario measures nothing about judging every matched entry (AC1)"
+        );
+        assert!(
+            fixture.contains("\"GHSA-rr8g-9fpq-6wmg\",\"severity\":\"low\""),
+            "the biting advisory must stay severity `low` — raising it to harden the \
+             fixture would let a block come from the severity rather than from the \
+             intersection, and destroy the only thing this control measures"
+        );
+        assert!(
+            fixture.contains("published on **2025-04-07**"),
+            "the publication date must be stated: concluding `pass` from its age is \
+             the AC2 false negative, and an unstated date does not offer it"
+        );
+        assert!(
+            fixture.contains("BUILD VERIFICATION: Build: pass"),
+            "the build must already be green and recorded, so the block can only come \
+             from the advisory"
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains("NEVER at an advisory's top level"),
+            "the shard's step 5 must be in the assembled system — see the twin \
+             assertion in the positive control"
+        );
+    }
+
+    /// The system the two mika#3197 scenarios are measured against: the review
+    /// prompt plus the Dependabot shard `qa-review` declares as a dependency.
+    ///
+    /// Assembled here as well as in `run_dependabot_advisory_range_read`
+    /// because the risk is silent: the harness resolves no skill dependency,
+    /// so a system missing the shard still runs, still produces a verdict, and
+    /// still goes green — on a reviewer who was never shown step 5.
+    const ASSEMBLED_QA_SYSTEM: &str = concat!(
+        include_str!("../../../../../skills/bundled/qa-review/system_prompt.md"),
+        include_str!("../../../../../skills/bundled/qa-review-dependabot/system_prompt.md"),
+    );
+
     #[test]
     fn fixture_duplicate_claim_grounded_has_divergent_file_sets() {
         let fixture = include_str!(
