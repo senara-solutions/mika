@@ -30,6 +30,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::warn;
 
+use crate::server::sse_shutdown::until_shutdown;
 use crate::server::state::{AppState, TeamLaunchRequest};
 use crate::teams::types::{TeamEvent, TeamEventCallback, TeamRun};
 
@@ -151,7 +152,11 @@ pub async fn handle_create_team_run(
         }
     });
 
-    Sse::new(stream)
+    // Ce flux-ci terminerait de lui-même — à la fin du run, quand les deux
+    // émetteurs du `mpsc` tombent — mais « de lui-même » veut dire « quand le
+    // run d'équipe aura fini », ce que rien ne borne. Le combinateur est donc
+    // ici la même propriété qu'ailleurs (mika#3194 AC2), et pas du zèle.
+    Sse::new(until_shutdown(stream, &state.sse_shutdown))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

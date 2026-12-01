@@ -29,6 +29,7 @@ use crate::a2a_card::build_agent_card;
 use crate::a2a_db::extract_text_from_parts;
 use crate::agent::{self, AgentParams, check_onboarding};
 use crate::server::a2a_wait_queue::{self, WaitSlot};
+use crate::server::sse_shutdown::until_shutdown;
 use crate::server::state::{AgentState, AppState};
 
 /// Guard that removes a broadcaster entry from the DashMap when dropped.
@@ -1833,7 +1834,10 @@ async fn handle_message_stream(
         Ok::<_, Infallible>(ev)
     });
 
-    Sse::new(event_stream)
+    // `message/stream` : le tour tourne dans la tâche détachée ci-dessus, et ce
+    // `BroadcastStream` relaie. Son émetteur ne tombe qu'à la fin du tour, que
+    // rien ne borne, et le `KeepAlive` tient le pair attaché (mika#3194 AC2).
+    Sse::new(until_shutdown(event_stream, &state.sse_shutdown))
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -2332,7 +2336,15 @@ async fn handle_tasks_resubscribe(
                     let stream = tokio_stream::once(Ok::<_, Infallible>(Event::default().data(
                         serde_json::to_string(&StreamEvent::Task(task)).unwrap_or_default(),
                     )));
-                    return Sse::new(stream).into_response();
+                    // Ce flux-ci termine seul, après une trame, et sans
+                    // `KeepAlive` : il n'a pas besoin du combinateur. Il y
+                    // passe quand même, parce que `UntilShutdown` relaie le
+                    // `None` sous-jacent sans condition — donc le
+                    // comportement est inchangé au bit près — et parce que
+                    // c'est ce qui permet de livrer la garde d'AC2 avec une
+                    // allowlist **vide**. Une exception nommée aurait coûté
+                    // plus de lignes que l'appel qu'elle dispensait d'écrire.
+                    return Sse::new(until_shutdown(stream, &state.sse_shutdown)).into_response();
                 }
                 _ => {
                     return Json(JsonRpcResponse::error(
@@ -2357,7 +2369,10 @@ async fn handle_tasks_resubscribe(
         Ok::<_, Infallible>(ev)
     });
 
-    Sse::new(event_stream)
+    // `tasks/resubscribe` sur une tâche vivante : même forme que
+    // `message/stream` ci-dessus, émetteur dans `state.a2a_broadcasters`
+    // (mika#3194 AC2).
+    Sse::new(until_shutdown(event_stream, &state.sse_shutdown))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

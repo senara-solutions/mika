@@ -38,6 +38,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use super::sse_shutdown::until_shutdown;
 use super::state::AppState;
 use crate::async_db::AsyncDatabase;
 
@@ -624,7 +625,9 @@ pub async fn handle_permissions_stream(State(state): State<AppState>) -> impl In
         }
     });
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // Même forme que `tasks_stream` — émetteur dans l'`AppState`, `KeepAlive`
+    // actif — donc même issue sans ce combinateur (mika#3194 AC2).
+    Sse::new(until_shutdown(stream, &state.sse_shutdown)).keep_alive(KeepAlive::default())
 }
 
 /// POST /api/v1/dashboard/permissions/{request_id}/decide — operator
