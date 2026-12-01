@@ -28,6 +28,7 @@ use crate::async_db::AsyncDatabase;
 use crate::db::SessionMessage;
 use crate::tools::{Tool, ToolOutput, ToolRegistry};
 
+use super::sse_shutdown::until_shutdown;
 use super::state::AppState;
 
 // ===== Configuration =====
@@ -1178,7 +1179,11 @@ pub async fn handle_investigate(
     });
 
     let stream = ReceiverStream::new(rx);
-    let sse = sse::Sse::new(stream).keep_alive(
+    // Un `KeepAlive` explicite de 15 s : le client ne raccrochera donc pas de
+    // lui-même, et l'investigation qui alimente ce canal dure des minutes
+    // (mika#3194 AC2). L'investigation détachée ci-dessus n'est pas annulée
+    // par là — ce flux cesse de la relayer, et c'est tout ce qu'AC1 demande.
+    let sse = sse::Sse::new(until_shutdown(stream, &state.sse_shutdown)).keep_alive(
         sse::KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keep-alive"),

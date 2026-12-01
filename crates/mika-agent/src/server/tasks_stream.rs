@@ -62,6 +62,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::warn;
 
+use super::sse_shutdown::until_shutdown;
 use super::state::AppState;
 
 /// Bounded broadcast capacity — slow consumers drop-oldest per the ticket's
@@ -285,7 +286,10 @@ pub async fn handle_tasks_events_stream(State(state): State<AppState>) -> impl I
         }
     });
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // Le site du défaut mesuré (mika#3194 AC1) : l'émetteur de ce canal vit
+    // dans l'`AppState`, donc ce `BroadcastStream` ne rend jamais `None` de
+    // lui-même, et le `KeepAlive` ci-dessous empêche le client de raccrocher.
+    Sse::new(until_shutdown(stream, &state.sse_shutdown)).keep_alive(KeepAlive::default())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
