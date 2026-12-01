@@ -32,11 +32,15 @@ This step detects a Dependabot PR and, when found, runs a **distinct-from-CI dep
 
 5. **Independent GitHub Advisory Database query (the substantive distinct-from-CI signal).** For each package, issue an independent advisory query via `run_gh`. This is the *active* check CI does not perform and the PR body cannot be trusted to self-report:
    ```
-   run_gh({"command": ["api", "/advisories?ecosystem=<eco>&affects=<package>", "--jq", ".[] | {ghsa_id, severity, vulnerable_version_range, summary}"]})
+   run_gh({"command": ["api", "/advisories?ecosystem=<eco>&affects=<package>", "--jq", ".[] | {ghsa_id, severity, summary, ranges: [.vulnerabilities[] | select(.package.name == \"<package>\") | {vulnerable_version_range, first_patched_version}]}"]})
    ```
+   Instantiate it by substituting `<eco>` and `<package>` — including inside the `select(...)` — and change nothing else. It is given in full because the nested quoting is what carries the fix.
    - `/advisories` is a **global** endpoint — do NOT set the `repo` parameter for this call (it is not repo-scoped; a `--repo` flag would break it).
+   - **The range is NEVER at an advisory's top level.** `vulnerable_version_range` read directly off an advisory is `null` on **every** advisory of **every** package on this route — measured 2026-11-30 on `tokio`, and the same `null` came back on an unrelated package (mika#3197). It lives in `.vulnerabilities[]`, one entry per affected package, carrying `.package.name`, `.vulnerable_version_range` and `.first_patched_version`. That is what the `ranges` projection above collects, and it is the only place a range may be read from.
    - This is NOT a CI-status fetch. The Data-Integrity "do not fetch CI status" rule (Step-2 area) forbids `gh pr checks` / `check-runs` / `statusCheckRollup` — the Advisory Database is a different surface and is explicitly permitted here (and only here) for qa-review.
-   - For each returned advisory, judge whether its `vulnerable_version_range` **intersects the `<old> → <new>` delta**. An advisory outside the delta (e.g., only affects a version below `<old>`) is informational, not blocking.
+   - **Judge the intersection against every matched entry of `ranges`, not the first.** One package carries several entries in a single advisory — one per maintenance branch, with **disjoint** ranges. GHSA-rr8g-9fpq-6wmg lists three for `tokio`: `>= 1.44.0, < 1.44.2` (patched `1.44.2`), `>= 0.2.5, < 1.38.2` (patched `1.38.2`), `>= 1.39.0, < 1.43.1` (patched `1.43.1`). So an advisory **blocks** as soon as **at least one** of its matched entries intersects the `<old> → <new>` jump; it is informational only when **every matched entry** stops below `<old>` or starts above `<new>`. The `first_patched_version` of the entry that bites is what says which version lifts the block.
+   - **Never conclude "outside the delta" from an advisory's publication date or year, nor from the package's current version.** Only a range read from `ranges` grounds an intersection judgment. A date-based "likely outside delta" is a fabricated finding, measured on this very path (mika#3197) — an old advisory can cover a maintenance branch the jump runs straight through.
+   - **An empty `ranges` is a motivated `hold[review]` — never a `pass`, never a `block`.** If, with the query above, `ranges` comes back empty for an advisory (the package is absent from `.vulnerabilities[]`, or its matched entry carries no range), say so naming the `ghsa_id`: a range you could not read is not a range that misses the jump.
 
 5b. **Major-version jump — read the call sites (mika#2519).** Compare the **first numeric segment** of `<old>` and `<new>`. When it changes (`9 → 11`, `1.2.3 → 2.0.0`), the exemption above stops covering you: it covers the **plan**, never the **substance** of an API change, and a green build does not close this class. Measured on mika#2454 — `jsonwebtoken 9.3.1 → 11.1.0`, build green, `generate_jwt` panicking at runtime because the new major had dropped its crypto backend behind a feature cascade (mika#2525); three sites called that API and nothing read them.
 
@@ -65,10 +69,14 @@ This step detects a Dependabot PR and, when found, runs a **distinct-from-CI dep
    ```
    DEP-REVIEW:
    Package(s): <pkg> <old> → <new>[; <pkg2> <old2> → <new2>; …]
-   Advisory query: gh api /advisories?ecosystem=<eco>&affects=<pkg> → <clean (0 advisories in delta) | N advisories in delta: GHSA-xxxx (<severity>) "<summary>", …>
+   Advisory query: gh api /advisories?ecosystem=<eco>&affects=<pkg> → <0 advisories returned | N advisories read>
+   Ranges read: <none (0 advisories returned) | GHSA-xxxx (<severity>) vulnerable_version_range "<range>" first_patched_version <version> → <intersects <old> → <new> | stops below <old> | starts above <new>>[; one line item per matched entry, every advisory, every entry]>
+   Advisory verdict: <clean — every range read stops outside <old> → <new> | M intersecting: GHSA-xxxx (<severity>) "<range>", patched in <version> | unreadable: GHSA-xxxx has no matched range (hold[review])>
    Changelog scan: <no breaking-change entry in delta | BREAKING: "<changelog entry>">
    Signal: <pass | block[dependency] | hold[review]>
    ```
+
+   `Ranges read:` is not optional and is not a count — it quotes what was read, entry by entry, which is what makes `Advisory verdict: clean` checkable by whoever reads the verdict. A `clean` written without the ranges beside it is the mika#3197 defect, not a clean result: that is how a `null` range reached a verdict looking like a count.
 
    **On a major jump (step 5b), one more line in the verdict body:**
    ```
@@ -77,8 +85,8 @@ This step detects a Dependabot PR and, when found, runs a **distinct-from-CI dep
    Emit it only once you have read those sites — it is the assertion the engine reads to let a `pass` through here, and asserting it unread is your own claim (`assert_grounded` family).
 
 8. **Verdict mapping (gating):**
-   - Advisory query clean (no advisory intersecting the delta) **AND** no breaking-change changelog entry in the delta → `pass` permitted. The `DEP-REVIEW:` section MUST state the clean result **and** cite the advisory query that grounds it. **On a major jump it additionally requires step 5b's `API-SURFACE:` line.** **On a Rust dependency PR (step 5c) it additionally requires a green build**, reported as `BUILD VERIFICATION: Build: pass`. The engine reads a **fact it recorded itself** — a `build_mika` call in this session — never that line: writing it without the build refuses the verdict (mika#2565 B3).
+   - Advisory query clean (no matched range intersecting the delta) **AND** no breaking-change changelog entry in the delta → `pass` permitted. The `DEP-REVIEW:` section MUST state the clean result **and** cite the advisory query that grounds it, **with the ranges its `Ranges read:` line quotes** — a clean result asserted without them is ungrounded (`assert_grounded` family). **On a major jump it additionally requires step 5b's `API-SURFACE:` line.** **On a Rust dependency PR (step 5c) it additionally requires a green build**, reported as `BUILD VERIFICATION: Build: pass`. The engine reads a **fact it recorded itself** — a `build_mika` call in this session — never that line: writing it without the build refuses the verdict (mika#2565 B3).
    - Confirmed breaking-change changelog entry in the delta **OR** an open advisory intersecting the delta **OR** a major jump the new API breaks at a call site **OR** a build that does not compile → `VERDICT: block[dependency]` (gating). Name the GHSA ID / changelog entry / call site / compile error in `REASON:` and `DEP-REVIEW:`, quoting the compiler verbatim on a red build.
-   - Advisory query failed / unparseable → `VERDICT: hold[review]` per step 6; worktree uncreatable → `hold[review]` per step 5c.iv.
+   - Advisory query failed / unparseable → `VERDICT: hold[review]` per step 6; a matched range missing for an advisory (`ranges` empty) → `hold[review]` per step 5, naming the `ghsa_id`; worktree uncreatable → `hold[review]` per step 5c.iv.
 
    After emitting the verdict, post it via Step 5 (`run_gh pr review`) exactly as for any other verdict — `pass` → `--approve`, `block[dependency]`/`hold[review]` → `--comment`. Then record to memory (Step 5's `store_fact`). Do NOT run Steps 2/2.5 for a Dependabot PR — step 5c **is** this path's build verification, so Step 3e is no longer off-limits here.
