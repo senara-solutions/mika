@@ -8894,4 +8894,106 @@ required_tools = ["outil_absent"]
             "R3 — le champ structuré `agent` est inchangé"
         );
     }
+
+    // ── mika#3194 AC1 ─────────────────────────────────────────────────────────
+
+    /// **AC1** — un flux SSE ouvert ne retient pas l'arrêt gracieux.
+    ///
+    /// Le fait mesuré le 2026-11-29 à 17:14Z : `axum::serve` attend la fin de
+    /// **chaque** connexion (axum 0.8.9, `serve/mod.rs:303`), les cinq TUI de la
+    /// boucle gardent `tasks/stream` ouvert en permanence, et
+    /// `server shut down cleanly` n'arrive jamais. Le superviseur OpenRC
+    /// abandonne au bout de 5 s — son défaut est `SIGTERM/5`, sans `SIGKILL` —
+    /// et le `restart` démarre un second moteur à côté du premier.
+    ///
+    /// **Sur un socket réel, et c'est une exigence et non une préférence.** Le
+    /// harnais `oneshot::Service` de ce fichier n'a pas de transport : y lâcher
+    /// un corps de réponse lâche le récepteur SSE directement, en processus. Le
+    /// commentaire de doc d'[`a2a_stream_abandoned_mid_wait_never_starts_a_turn`]
+    /// l'écrit en autant de mots — *« an in-process assertion must not be read
+    /// as a network measurement »* — et c'est précisément la propriété réseau
+    /// qui est en cause ici : ce qui retient le processus, c'est la connexion
+    /// que `serve` comptabilise, pas le flux. Sans socket, ce test serait vert
+    /// sur du code inchangé.
+    ///
+    /// Trois conséquences de ce choix, que l'absence de leur mention rendrait
+    /// obscures :
+    ///
+    /// - **Pas de `tokio::time::pause()`.** Une horloge virtuelle mentirait au
+    ///   socket et au `KeepAlive` ; l'échéance de 5 s ci-dessous est du temps
+    ///   réel, et elle est généreuse — la version corrigée rend la main en
+    ///   millisecondes, la version nue pend indéfiniment.
+    /// - **`reqwest` est déjà une entrée de `[dependencies]`** du crate
+    ///   (`Cargo.toml:42`), donc aucune dev-dépendance n'est ajoutée pour ce
+    ///   test.
+    /// - **L'écouteur est *servi*, jamais lâché**, donc ce test est hors du
+    ///   périmètre de mika#2569 : la règle y vise un endpoint que *rien* ne
+    ///   sert, obtenu par `bind(:0)` puis `drop`, et exige
+    ///   `DeadEndpoint::reserve()`. Ici le port est tenu par `axum::serve`
+    ///   pendant toute la durée de l'appel.
+    ///
+    /// **Portée : `tasks/stream` seul.** Les six autres flux sont tenus par la
+    /// garde structurelle de [`sse_shutdown`], qui est un scan de source — donc
+    /// une mesure de la *forme* du site, pas du transport. Six tests de bout en
+    /// bout coûteraient ≈ 400 lignes et ne diraient toujours rien du huitième
+    /// flux qu'un ticket futur ajoutera.
+    #[tokio::test]
+    async fn mika3194_un_flux_sse_ouvert_ne_retient_pas_larret() {
+        let state = test_state();
+        // Le jeton est cloné AVANT que l'état entre dans le routeur. La closure
+        // d'arrêt l'annule comme la production annule son parent
+        // `kg_shutdown_token` — ici le jeton de test est une racine, un test de
+        // serveur n'ayant pas de ticks KG à embarquer.
+        let token = state.sse_shutdown.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("l'écouteur de test doit se lier");
+        let addr = listener
+            .local_addr()
+            .expect("l'écouteur lié doit nommer son adresse");
+
+        let (tx_arret, rx_arret) = tokio::sync::oneshot::channel::<()>();
+        let service = tokio::spawn(async move {
+            axum::serve(listener, test_app(state))
+                .with_graceful_shutdown(async move {
+                    let _ = rx_arret.await;
+                    token.cancel();
+                })
+                .await
+        });
+
+        // La TUI : un GET dont la `Response` est **gardée vivante** pour toute
+        // la suite du test. C'est tout le défaut en une variable — une TUI ne
+        // ferme jamais ce flux, et le `KeepAlive` du handler fait qu'elle n'a
+        // aucune raison de le faire.
+        let flux = reqwest::Client::new()
+            .get(format!("http://{addr}/api/v1/dashboard/tasks/stream"))
+            .header("authorization", "Bearer test-token-secret")
+            .send()
+            .await
+            .expect("le flux SSE doit s'ouvrir");
+        assert!(
+            flux.status().is_success(),
+            "le flux n'est pas ouvert, donc le test ne mesure rien : {}",
+            flux.status()
+        );
+
+        tx_arret
+            .send(())
+            .expect("la closure d'arrêt doit encore écouter");
+
+        let issue = tokio::time::timeout(Duration::from_secs(5), service)
+            .await
+            .expect(
+                "ROUGE-AVANT : `axum::serve` ne rend pas la main tant qu'un client tient \
+                 `tasks/stream` ouvert (mika#3194). En production le superviseur OpenRC \
+                 abandonne à 5 s et démarre un second moteur sur le même port.",
+            );
+        issue
+            .expect("la tâche de service ne doit pas paniquer")
+            .expect("`axum::serve` doit rendre `Ok`");
+
+        drop(flux);
+    }
 }
