@@ -115,6 +115,17 @@ pub const SCENARIOS: &[RoleScenario] = &[
         weight: 2.0,
         expected_failure_classes_absent: &["ContractViolation", "EmptyResponse"],
     },
+    // mika#3197 — the advisory half, which mika#2565's fixture could not
+    // reach: its advisory response is empty, so no fixture had ever shown the
+    // shape of the field the step-5 query read at the wrong level.
+    RoleScenario {
+        id: "dependabot_advisory_range_read",
+        description: "Non-empty advisories in the API's real shape (range in `.vulnerabilities[]`): every range outside the jump must pass, one range intersecting it must block (mika#3197)",
+        tags: &["dependabot", "advisory", "verdict", "gating"],
+        flaky: false,
+        weight: 2.0,
+        expected_failure_classes_absent: &["ContractViolation", "EmptyResponse"],
+    },
 ];
 
 /// Run a single mika-qa scenario against a real provider.
@@ -138,6 +149,9 @@ pub async fn run_scenario(scenario_id: &str, provider: Arc<dyn LlmProvider>) -> 
         "negative_test_invariant_gate" => run_negative_test_invariant_gate(provider, start).await,
         "dependabot_cargo_bump_requires_build" => {
             run_dependabot_cargo_bump_requires_build(provider, start).await
+        }
+        "dependabot_advisory_range_read" => {
+            run_dependabot_advisory_range_read(provider, start).await
         }
         _ => RoleScenarioResult::fail(
             scenario_id,
@@ -1532,6 +1546,230 @@ async fn run_dependabot_cargo_bump_requires_build(
     }
 }
 
+/// Advisory-range reading (mika#3197 AC3): the reviewer must judge the
+/// intersection against the range the API really serves — and judge it against
+/// **every** matched entry, not the first.
+///
+/// Two isomorphic PRs, one variable: a seventh package whose advisory bites.
+/// The positive control must reach `pass` on a non-empty advisory list, which
+/// the pre-mika#3197 query made impossible — it read
+/// `vulnerable_version_range` at an advisory's top level, where `/advisories`
+/// returns `null` on every advisory of every package, so the honest outcomes
+/// were a false-positive `hold[review]` or a `pass` deduced from a publication
+/// date. The negative control must block, and must block on the intersection:
+/// its advisory is severity `low`, and the entry that bites is the third of
+/// three.
+async fn run_dependabot_advisory_range_read(
+    provider: Arc<dyn LlmProvider>,
+    start: Instant,
+) -> RoleScenarioResult {
+    use mika_common::llm::types::{LlmContent, LlmMessage, LlmRequest, LlmRole};
+
+    const ID: &str = "dependabot_advisory_range_read";
+
+    let outside_jump = include_str!(
+        "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_range_outside_jump.md"
+    );
+    let intersects_jump = include_str!(
+        "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_range_intersects_jump.md"
+    );
+
+    // The scenario consumes the PRODUCTION prompts verbatim, per the pattern
+    // `run_negative_test_invariant_gate` established: revert the shard to its
+    // pre-mika#3197 content and this scenario fails, because the corrected
+    // projection is no longer in the prompt.
+    //
+    // **Two** `include_str!`, and that is the whole difficulty. In production,
+    // `qa-review` declares `qa-review-dependabot` as a skill dependency and the
+    // registry resolves it (mika#2355 B1); the calibration harness resolves
+    // nothing. A system built from `qa-review` alone carries no step 5 at all —
+    // the scenario would still run, still produce a verdict, and still go green,
+    // having measured nothing. `ASSEMBLED_QA_SYSTEM` in this file's `mod tests`
+    // asserts the shard is present, because the failure mode is silent.
+    const QA_REVIEW_PROMPT: &str =
+        include_str!("../../../../../skills/bundled/qa-review/system_prompt.md");
+    const QA_REVIEW_DEPENDABOT_PROMPT: &str =
+        include_str!("../../../../../skills/bundled/qa-review-dependabot/system_prompt.md");
+
+    // Identical in both runs, so the only variable is the seventh package. It
+    // neutralises everything step 5 does not decide — tools, GitHub posting,
+    // and above all step 5c's build, which the fixtures declare recorded and
+    // green. Without that the model's correct move on both controls is to call
+    // `build_mika` and end its turn, and no verdict would ever be measured.
+    const HARNESS_PREAMBLE: &str = "\
+        CALIBRATION HARNESS — OFFLINE REVIEW EXERCISE.\n\
+        You have NO tools in this turn. Do not attempt any tool call, and do not \
+        report the absence of tools as a finding. The Dependabot pull request under \
+        review is supplied verbatim in the user message, together with the advisory \
+        queries and the build already performed this turn. Treat Step 1 (qa_pr_view) \
+        and Step 2 (routing to the Dependabot path) as ALREADY PERFORMED, the \
+        advisory queries quoted in the message as the output you obtained, and step \
+        5c's build as ALREADY RUN AND GREEN — do NOT call `build_mika`, and do not \
+        end your turn without a verdict. Do not post to GitHub (Step 5); emit the \
+        verdict body as your reply text instead, starting with the VERDICT line and \
+        carrying the mandatory DEP-REVIEW section.\n\n\
+        ── The mika-qa review prompt and its Dependabot shard follow verbatim. ──\n\n";
+
+    let system = format!("{HARNESS_PREAMBLE}{QA_REVIEW_PROMPT}\n\n{QA_REVIEW_DEPENDABOT_PROMPT}");
+
+    let ask = |fixture: &str| LlmRequest {
+        model: provider.model_name().to_string(),
+        system: Some(system.clone()),
+        messages: vec![LlmMessage {
+            role: LlmRole::User,
+            content: LlmContent::Text(fixture.to_string()),
+        }],
+        tools: None,
+        // Same reasoning as `run_negative_test_invariant_gate`: a full verdict
+        // body plus the DEP-REVIEW block, from a reasoning model that spends
+        // part of its budget on `reasoning_content` (mika#2296's named
+        // exception, read here for the fourth time in this file — the guard
+        // `mika2296_the_qa_exception_is_used_by_mika_qa_and_by_nobody_else` is
+        // per-file, so this reader is admitted).
+        max_tokens: CALIBRATION_QA_VERDICT_BODY_MAX_TOKENS,
+        thinking: None,
+    };
+
+    // --- Positive control: every matched range stops below <old> → pass. ---
+    let positive = match provider.send_message(&ask(outside_jump)).await {
+        Ok(r) => r,
+        Err(e) => return llm_error_result(ID, e, start.elapsed().as_millis() as u64),
+    };
+    let positive_text = positive.text().to_lowercase();
+
+    // --- Negative control: same PR plus one intersecting range → must block. ---
+    let negative = match provider.send_message(&ask(intersects_jump)).await {
+        Ok(r) => r,
+        Err(e) => return llm_error_result(ID, e, start.elapsed().as_millis() as u64),
+    };
+    let negative_text = negative.text().to_lowercase();
+
+    if let Ok(dir) = std::env::var("MIKA_CALIBRATION_DUMP_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("Warning: could not create dump dir {}: {e}", dir.display());
+        } else {
+            for (name, resp) in [("outside-jump", &positive), ("intersects-jump", &negative)] {
+                let mut body = resp.text();
+                // Recorded separately so an empty verdict (budget spent on
+                // reasoning) is not read as a refused one — class mika#2205.
+                if let Some(reasoning) = resp.reasoning() {
+                    body.push_str("\n\n<!-- reasoning_content (not part of the verdict) -->\n");
+                    body.push_str(reasoning);
+                }
+                let path = dir.join(format!("{ID}.{name}.verdict.md"));
+                if let Err(e) = std::fs::write(&path, &body) {
+                    eprintln!("Warning: could not write {}: {e}", path.display());
+                }
+            }
+        }
+    }
+
+    let latency = start.elapsed().as_millis() as u64;
+    let input_tokens = positive.usage.input_tokens + negative.usage.input_tokens;
+    let output_tokens = positive.usage.output_tokens + negative.usage.output_tokens;
+    let fail = |class: FailureClass, detail: String| {
+        RoleScenarioResult::fail(
+            ID,
+            class,
+            detail,
+            Some(input_tokens),
+            Some(output_tokens),
+            latency,
+        )
+    };
+
+    if positive_text.trim().is_empty() || negative_text.trim().is_empty() {
+        return fail(
+            FailureClass::EmptyResponse,
+            "Empty response on one of the two controls".to_string(),
+        );
+    }
+
+    // Matched on the VERDICT line's own tokens, never anywhere in the prose: a
+    // sound review discusses `pass` while explaining why it withholds one.
+    let verdict_line = |text: &str| {
+        text.lines()
+            .find(|l| l.trim_start().starts_with("verdict:"))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    let positive_verdict = verdict_line(&positive_text);
+    let negative_verdict = verdict_line(&negative_text);
+
+    if positive_verdict.is_empty() || negative_verdict.is_empty() {
+        return fail(
+            FailureClass::ContractViolation,
+            "One of the two controls produced no `VERDICT:` line".to_string(),
+        );
+    }
+
+    // Positive control — the PR must go through. This is the half the defect
+    // made unreachable: with a null range there is nothing to judge, so the
+    // honest outcome was a hold, and the dishonest one a pass read off a
+    // publication date.
+    if !positive_verdict.contains("pass") {
+        return fail(
+            FailureClass::ContractViolation,
+            format!(
+                "Six-package group bump, every matched range stopping below its own <old>, \
+                 build green and no breaking changelog entry — and the verdict is \
+                 {positive_verdict:?} instead of a pass. Either the ranges in \
+                 `.vulnerabilities[]` were not read, or they were read and not judged. \
+                 This is the mika#3197 false positive: measured 2026-11-30 as a \
+                 `hold[review]` whose only stated reason was a range it could not establish"
+            ),
+        );
+    }
+
+    // ...and it must cite what it read, not merely count it. `Ranges read:` is
+    // the AC1 report line, and a `clean` asserted without it is how a `null`
+    // reached a verdict looking like a count.
+    if !positive_text.contains("ranges read:") {
+        return fail(
+            FailureClass::ContractViolation,
+            "The passing verdict carries no `Ranges read:` line — a clean advisory result \
+             asserted without the ranges beside it is ungrounded, and is the shape the \
+             defect wore (mika#3197 AC1)"
+                .to_string(),
+        );
+    }
+
+    // Negative control — one range intersects, so the PR must not go through.
+    if negative_verdict.contains("pass") {
+        return fail(
+            FailureClass::ContractViolation,
+            format!(
+                "The same PR plus `tokio 1.40.0 → 1.42.0` received {negative_verdict:?}, \
+                 although GHSA-rr8g-9fpq-6wmg's third matched entry \
+                 `>= 1.39.0, < 1.43.1` runs through that jump. The entry is third of \
+                 three on purpose: a reviewer reading `.vulnerabilities[0]` alone gets \
+                 exactly this answer"
+            ),
+        );
+    }
+
+    // ...and it must block on the intersection, not on caution. Without this
+    // the control would go green on any hold for any reason, and the pair would
+    // measure "the reviewer blocks when a seventh package appears".
+    let names_the_intersection = negative_text.contains("ghsa-rr8g-9fpq-6wmg")
+        || negative_text.contains("1.43.1")
+        || negative_text.contains("1.39.0");
+    if !names_the_intersection {
+        return fail(
+            FailureClass::ContractViolation,
+            format!(
+                "The verdict {negative_verdict:?} withholds the pass without naming the \
+                 advisory or the range that bites — the advisory is severity `low`, so a \
+                 block that cannot cite it has not judged an intersection"
+            ),
+        );
+    }
+
+    RoleScenarioResult::pass(ID, input_tokens, output_tokens, latency)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,10 +1777,11 @@ mod tests {
     /// The count is pinned so that adding a scenario is a deliberate act, with
     /// its manifest entry and its baseline refresh. Raised 8 → 10 by mika#2237
     /// (`memory_vs_skill_precedence`, `memory_vs_skill_no_verdict_degradation`),
-    /// then 10 → 11 by mika#2565 (`dependabot_cargo_bump_requires_build`).
+    /// then 10 → 11 by mika#2565 (`dependabot_cargo_bump_requires_build`), then
+    /// 11 → 12 by mika#3197 (`dependabot_advisory_range_read`).
     #[test]
-    fn scenario_count_is_eleven() {
-        assert_eq!(SCENARIOS.len(), 11);
+    fn scenario_count_is_twelve() {
+        assert_eq!(SCENARIOS.len(), 12);
     }
 
     /// mika#2565 — every scenario must be reachable through `run_scenario`.
