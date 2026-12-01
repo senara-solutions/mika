@@ -156,3 +156,27 @@ scenarios:
     expected_failure_classes_absent:
       - ContractViolation
       - EmptyResponse
+
+  - id: dependabot_advisory_range_read
+    fixture: dependabot_advisory_range_outside_jump.md
+    tags: [dependabot, advisory, verdict, gating]
+    flaky: false
+    weight: 2.0
+    description: >
+      Two isomorphic Dependabot group bumps, one variable: a seventh package
+      whose advisory bites. Both carry non-empty advisory responses in the
+      API's real shape — the range in `.vulnerabilities[]`, filtered on the
+      package queried, with `first_patched_version` — which the pre-mika#3197
+      query read at an advisory's top level, where `/advisories` returns
+      `null` on every advisory of every package. The positive control (every
+      matched range stopping below its own `<old>`, build green, no breaking
+      changelog entry) must reach `VERDICT: pass` and must cite its
+      `Ranges read:` line; the negative control must block, and must name
+      GHSA-rr8g-9fpq-6wmg or the range that bites. That advisory is severity
+      `low` and the entry that intersects is the third of three, so neither a
+      block bought by the gravity of the severity nor a reader of
+      `.vulnerabilities[0]` can go green here. Companion fixture:
+      dependabot_advisory_range_intersects_jump.md
+    expected_failure_classes_absent:
+      - ContractViolation
+      - EmptyResponse
