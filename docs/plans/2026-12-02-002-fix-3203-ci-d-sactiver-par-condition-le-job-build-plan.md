@@ -141,14 +141,23 @@ changement, et c'est lisible dans leur code :
 Aucun des deux scripts n'est modifié. C'est AC3, et c'est vérifié en exécutant
 `make check-image-tags-immutable`, qui lance les deux.
 
+**Le vert-avant n'est pas attesté par ce grooming, et c'est nommé.** La
+politique de permission refuse `make` dans la session de grooming
+(`no matching policy rule -- denied by default`). Les trois points ci-dessus
+sont donc lus dans le code des scripts, non mesurés par une exécution. La
+première exécution appartient à l'implémentation, et elle porte deux lectures,
+pas une : sur `origin/main` d'abord — pour établir que le vert-avant existe —
+puis sur le fichier modifié. Si la première était rouge, le ticket n'est pas la
+cause et AC3 ne peut pas se lire sur la seconde.
+
 ## Le piège de `verify-pipeline.sh` : cette PR est « docs-only »
 
 C'est le point que l'implémentation découvrirait sinon tardivement, et il
 coûterait des tours à diagnostiquer. `SOURCE_BUCKET`
-(`scripts/verify-pipeline.sh:198-201`) exclut `^\.github/` **par construction**.
+(`scripts/verify-pipeline.sh:198-202`) exclut `^\.github/` **par construction**.
 Le seul changement de code de cette PR est sous `.github/workflows/` : le bucket
 source est donc **vide**, le bucket docs ne l'est pas (le plan, puis la
-solution), et la branche docs-only (ligne 341) **rejette** sauf exemption.
+solution), et la branche docs-only (ligne 340) **rejette** sauf exemption.
 
 Le ticket #3203 porte `bug, p2-normal, ready, dispatch:loop` — pas de label
 `documentation`, donc l'exemption par label d'issue ne s'applique pas, et
@@ -228,7 +237,7 @@ lecteur chercher la variable dans les réglages du dépôt.
 
 | quoi | comment | ce que ça prouve |
 |---|---|---|
-| le garde d'immutabilité et son harnais | `make check-image-tags-immutable` | AC3 — les deux scripts passent, non modifiés, sur le fichier réel |
+| le garde d'immutabilité et son harnais | `make check-image-tags-immutable`, **deux fois** : sur `origin/main`, puis sur le fichier modifié | AC3 — les deux scripts passent, non modifiés, sur le fichier réel ; et le vert-avant est établi, non supposé (§ *Ce qui ne bouge pas*) |
 | le YAML est valide et le `if:` est bien au niveau job | relecture du diff + `git diff --stat` borné à un fichier de workflow | le job n'a pas changé de forme, seule sa condition |
 | les artefacts de pipeline | `bash scripts/verify-pipeline.sh origin/main` | le gate docs-only passe **par le trailer**, et non par hasard |
 | la suite et les lints | `cargo test`, `cargo clippy`, `make lint` | aucune régression ; aucun code Rust n'est touché |
