@@ -709,6 +709,17 @@ fn dep_review_block(prompt: &str) -> &str {
 /// couvrant plusieurs paquets rend les plages des *autres* paquets ; sans
 /// `first_patched_version`, le rapport ne peut pas dire quelle version lève un
 /// blocage.
+///
+/// **Amendé par mika#3201, et dans le sens strict.** Le scan épinglait la
+/// graphie `select(.package.name ==` — l'égalité de chaînes exacte, qui est
+/// précisément le défaut que mika#3201 a corrigé : les noms de paquets pip sont
+/// insensibles à la casse (PEP 503) et la base d'avis écrit `pyjwt` sous trois
+/// graphies, donc 14 des 24 avis de `pyjwt` revenaient avec `ranges` vide.
+/// Épingler une graphie faisait de ce correctif un rouge ; le scan épingle
+/// désormais la **propriété** — il y a un `select(`, il porte sur
+/// `.package.name` — et **refuse** en plus l'ancienne graphie, nommément. Il va
+/// donc de « une forme admise » à « une famille admise, moins la forme
+/// mesurée fautive », ce qui est plus contraignant et non moins.
 #[test]
 fn mika3197_la_requete_davis_lit_la_plage_dans_vulnerabilities() {
     let prompt = qa_review_dependabot_prompt();
@@ -717,7 +728,8 @@ fn mika3197_la_requete_davis_lit_la_plage_dans_vulnerabilities() {
 
     for term in [
         ".vulnerabilities[]",
-        "select(.package.name ==",
+        "select(",
+        ".package.name",
         "first_patched_version",
     ] {
         assert!(
@@ -732,6 +744,20 @@ fn mika3197_la_requete_davis_lit_la_plage_dans_vulnerabilities() {
              blocage.\nligne lue : {query}"
         );
     }
+
+    assert!(
+        !query.contains("select(.package.name =="),
+        "la requête d'avis compare à nouveau `.package.name` par égalité de \
+         chaînes exacte (mika#3201).\n\
+         Mesuré le 2026-12-02 sur `/advisories?ecosystem=pip&affects=pyjwt` : \
+         24 avis, dont 14 ne portent aucune entrée au nom exact `pyjwt` \
+         (`PyJWT` ×13, `pyJWT` ×1). Le filtre serveur les ramène tous, l'égalité \
+         exacte en écarte 14 côté client, leur `ranges` revient vide, et \
+         l'étape 5 les lit comme des plages illisibles : `hold[review]` sans \
+         défaut derrière — le faux positif de claude-pilot#307. La comparaison \
+         doit passer des deux côtés par la normalisation PEP 503 \
+         (`ascii_downcase | gsub(\"[-_.]+\"; \"-\")`).\nligne lue : {query}"
+    );
 }
 
 /// **AC1, direction régression — la lecture au premier niveau ne revient pas.**
