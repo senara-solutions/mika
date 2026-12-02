@@ -1,3 +1,36 @@
+# ── DÉSACTIVÉ depuis le 2026-12-02 (mika#3203) ──────────────────────────────
+# Ce job ne s'exécute plus. La stack AWS dev a été détruite le 2026-12-02, avec
+# le fournisseur OIDC du compte, le rôle de push et les dépôts ECR. L'étape
+# « Configure AWS credentials (OIDC) » ne peut donc plus assumer de rôle :
+# AssumeRoleWithWebIdentity est refusé et les 12 tentatives échouent (run
+# 46880447620, sur fcb45426). Le secret ECR_PUSH_ROLE_ARN existe toujours mais
+# désigne un rôle absent — le garde « Verify ECR push role is configured »
+# ci-dessous passe donc, et l'échec arrive une étape plus loin.
+#
+# Le job reste dans le fichier, derrière la condition du job. `gh workflow
+# disable` aurait le même effet immédiat et sans PR, mais l'état vivrait sur
+# GitHub, hors du fichier : un lecteur du workflow le croirait actif. Ici, la
+# condition dit elle-même pourquoi le job est sauté.
+#
+# La variable ECR_PUSH_ENABLED n'existe pas, et son absence EST l'état voulu :
+# une variable non définie rend la chaîne vide, donc la condition est fausse et
+# le job est `skipped` — pas `failure`.
+#
+# RÉACTIVATION, dans cet ordre :
+#   1. recréer le rôle de push ECR via le Terraform de mika-cloud (mika#1619) ;
+#   2. mettre à jour le secret de dépôt ECR_PUSH_ROLE_ARN avec le nouvel ARN ;
+#   3. poser la variable DE DÉPÔT :
+#        gh variable set ECR_PUSH_ENABLED --body true
+#      De dépôt, pas d'environnement : une variable de niveau environnement
+#      n'est pas résolue dans un `if:` de job — elle n'arrive qu'après que le
+#      runner a déclaré l'environnement — et le job resterait sauté sans rien
+#      dire ;
+#   4. vérifier, sur le premier push suivant qui touche les `paths:` ci-dessous,
+#      que ce job est exécuté et non `skipped`. C'est le seul contrôle
+#      observable que les trois étapes ci-dessus ont pris : une condition fausse
+#      et une condition mal écrite produisent toutes deux un `skipped`.
+# ────────────────────────────────────────────────────────────────────────────
+#
 # Auto-build + ECR-push of the mika-agent image on merge to main (mika#1619).
 #
 # Before this workflow, every customer-side fix reaching the cluster required a
@@ -97,9 +130,11 @@ jobs:
   build-push:
     name: Build & push mika-agent to ECR
     runs-on: ubuntu-22.04
-    # Never run on a fork: the OIDC role trusts only the canonical repo, and a
-    # fork has no business pushing production artifacts. Matches release.yml.
-    if: github.repository_owner == 'senara-solutions'
+    # Deux gardes, et la seconde est l'interrupteur de mika#3203. Jamais sur un
+    # fork : le rôle OIDC ne fait confiance qu'au dépôt canonique (même
+    # mécanisme que release.yml). Jamais non plus sans ECR_PUSH_ENABLED — voir
+    # l'en-tête du fichier pour la raison et la procédure de réactivation.
+    if: github.repository_owner == 'senara-solutions' && vars.ECR_PUSH_ENABLED == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
