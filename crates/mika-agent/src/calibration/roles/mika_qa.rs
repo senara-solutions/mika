@@ -2080,6 +2080,89 @@ mod tests {
         include_str!("../../../../../skills/bundled/qa-review-dependabot/system_prompt.md"),
     );
 
+    /// The advisory query compares normalised names on BOTH sides (mika#3201 AC1).
+    ///
+    /// # Why a text assertion and not a behavioural one
+    ///
+    /// The defect is a *template* defect. `.package.name == "<package>"` is a
+    /// correct-looking jq expression that runs, exits 0, and returns an empty
+    /// `ranges` — which step 5 then reads as "a range I could not read", so the
+    /// turn ends on a sincere, well-argued `hold[review]`. Nothing in the
+    /// transcript is wrong except the filter, and no outcome assertion
+    /// distinguishes a false `hold` from a true one: the scenario
+    /// `run_dependabot_advisory_range_read` measures whether the reviewer *obeys*
+    /// the template, never whether the template is the right one. That is the
+    /// half only a pin on the prompt text can hold.
+    ///
+    /// # The asymmetry is the whole failure mode
+    ///
+    /// Both sides are pinned separately, and the pre-mika#3201 form is pinned
+    /// absent, because dropping **one** `|n` is the realistic regression: a
+    /// future editor retyping the template normalises `.package.name` — the side
+    /// that visibly carries foreign data — and leaves `"<package>"` bare. That
+    /// re-breaks the measured case in full (`"pyjwt"|n` is `pyjwt`, so an
+    /// un-normalised right side only matches when the entry is already
+    /// lowercase: exactly the 10 of 24 that were never the problem) while
+    /// looking fixed at a glance.
+    #[test]
+    fn mika3201_la_requete_davis_compare_des_noms_normalises_des_deux_cotes() {
+        assert!(
+            ASSEMBLED_QA_SYSTEM
+                .contains(r#"def n: ascii_downcase | gsub(\"[-_.]+\"; \"-\")"#),
+            "the assembled system must define the PEP 503 normalisation `n` at the \
+             head of the advisory query (mika#3201 AC1). Without it the comparison \
+             is an exact string equality, and the 14 of 24 `pyjwt` advisories whose \
+             entry is spelled `PyJWT`/`pyJWT` come back with an empty `ranges` — a \
+             `hold[review]` with no defect behind it (measured 2026-12-02 on \
+             claude-pilot#307)."
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(r#"select((.package.name|n) == (\"<package>\"|n))"#),
+            "the advisory filter must normalise BOTH sides: `.package.name` on the \
+             left AND the substituted `<package>` on the right (mika#3201 AC1). One \
+             `|n` short is not half a fix — `\"pyjwt\"|n` is already `pyjwt`, so an \
+             un-normalised right side matches only the entries that were already \
+             lowercase, which is the 10 of 24 that never failed."
+        );
+        assert!(
+            !ASSEMBLED_QA_SYSTEM.contains(r#"select(.package.name == \"<package>\")"#),
+            "the pre-mika#3201 exact equality must be gone, not merely shadowed by a \
+             normalised sibling: the reviewer instantiates the template it is shown, \
+             and two templates in one prompt is a coin toss."
+        );
+    }
+
+    /// An empty `ranges` is still a motivated `hold[review]` (mika#3201 AC4).
+    ///
+    /// Normalising the comparison widens what counts as a match; it must not
+    /// soften what happens when there is genuinely no match. The failure mode
+    /// this pins is the plausible over-correction: having just established that
+    /// an empty `ranges` was a false positive on pip, an editor concludes the
+    /// rule itself was the defect and relaxes it to a `pass`. It was not — the
+    /// defect was the filter, and after mika#3201 an empty `ranges` means the
+    /// package really is absent from `.vulnerabilities[]`, which is precisely
+    /// when the `hold` is earned.
+    #[test]
+    fn mika3201_un_ranges_vide_reste_un_hold_review_motive() {
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(
+                "**An empty `ranges` is a motivated `hold[review]` — never a `pass`, \
+                 never a `block`.**"
+            ),
+            "step 5's empty-`ranges` rule must survive mika#3201 word for word \
+             (AC4). Normalising the name comparison removes the false positives; \
+             the advisories that still come back with no entry for the package are \
+             the ones the rule exists for, and `a range you could not read is not a \
+             range that misses the jump` is as true after the fix as before it."
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM
+                .contains("a range you could not read is not a range that misses the jump"),
+            "the rule's reason must stay with the rule: a bare prohibition is the \
+             kind a future editor trades away for a clean `pass`."
+        );
+    }
+
     #[test]
     fn fixture_duplicate_claim_grounded_has_divergent_file_sets() {
         let fixture = include_str!(
