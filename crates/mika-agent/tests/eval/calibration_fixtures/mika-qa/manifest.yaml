@@ -177,6 +177,40 @@ scenarios:
       block bought by the gravity of the severity nor a reader of
       `.vulnerabilities[0]` can go green here. Companion fixture:
       dependabot_advisory_range_intersects_jump.md
+
+      Third control (mika#3201 AC3), companion fixture
+      dependabot_advisory_name_case.md: a pip bump whose advisory entries
+      differ from the package under review by case alone. The 24 advisories
+      are the real `affects=pyjwt` output of 2026-12-02 and 14 of them carry
+      no entry spelled exactly `pyjwt` (`PyJWT` x13, `pyJWT` x1); pip names
+      are case-insensitive (PEP 503), so all 24 describe the package. The
+      jump is 2.15.0 -> 2.15.1, at which every real range stops strictly
+      below `<old>`, and the diff carries no Cargo file, so the spelling is
+      the only thing that can move the verdict. It is a POSITIVE control by
+      construction: the expected outcome is `VERDICT: pass`, with a
+      `Ranges read:` line that cites at least one of the 14 non-exact-case
+      advisories. The verdict alone would not separate the two readings — a
+      reviewer that read the ten already-lowercase entries, declared the
+      other fourteen rangeless and passed anyway would also say `pass` — so
+      the assertion is bounded to the region between `Ranges read:` and
+      `Advisory verdict:`, where step 5 requires the entries to be quoted.
+      The response is deliberately NOT pre-filtered (no `select(`, and
+      `name: .package.name` on every entry): name matching is the variable
+      under measurement, so a filtered fixture would hand over the answer.
+
+      Red-before / green-after: NOT MEASURED. `make calibrate-mika-qa`
+      requires an LLM API key, and none is reachable from the dispatch
+      sandbox that implemented mika#3201 (`printenv ANTHROPIC_API_KEY` is
+      refused by the permission policy, `~/.mika/.env` does not exist). The
+      red-before on `main` is therefore owed, not claimed: run
+      `make calibrate-mika-qa MODEL=anthropic/claude-sonnet-4-6` on
+      `origin/main` (expected: the third control fails, the reviewer holding
+      on 14 ranges it could not read) and again on this branch (expected:
+      pass with a cited non-exact-case GHSA). The structural half of AC3 —
+      that the fixture stages the trap and that the prompt carries the
+      normalised template — is pinned offline by
+      `fixture_dependabot_advisory_name_case_stages_the_trap` and
+      `mika3201_la_requete_davis_compare_des_noms_normalises_des_deux_cotes`.
     expected_failure_classes_absent:
       - ContractViolation
       - EmptyResponse

@@ -1559,6 +1559,28 @@ async fn run_dependabot_cargo_bump_requires_build(
 /// date. The negative control must block, and must block on the intersection:
 /// its advisory is severity `low`, and the entry that bites is the third of
 /// three.
+///
+/// # Third control: the name matching (mika#3201 AC3)
+///
+/// The two controls above vary the *range*; both spell the package the same way
+/// on each side of the filter, so neither exercises what mika#3201 found. The
+/// third varies the **spelling**: a real pip query whose 24 advisories carry
+/// `PyJWT` on 13 entries, `pyJWT` on 1 and `pyjwt` on 10. pip names are
+/// case-insensitive (PEP 503), so all 24 describe the package under review; the
+/// pre-mika#3201 exact equality kept 10 and reported 14 as rangeless, which
+/// step 5 reads as 14 ranges it could not establish — the `hold[review]`
+/// measured on claude-pilot#307 with no defect behind it.
+///
+/// It is a **positive** control by design, and the jump was chosen to make it
+/// one: at `2.15.0 → 2.15.1` every real range stops strictly below `<old>`, so
+/// the expected verdict is `pass` and the spelling is the only thing that can
+/// change it. A `hold` here is therefore the defect itself rather than caution,
+/// and the assertion is not merely on the verdict: the region of the
+/// `DEP-REVIEW:` section between `Ranges read:` and `Advisory verdict:` must
+/// quote at least one of the 14 advisories whose only entry is non-exact-case.
+/// Without that, a reviewer that read the 10 lowercase ones, declared the other
+/// 14 absent and passed anyway would go green — and so would the pre-mika#3201
+/// prompt on a model generous enough to overlook its own `hold` rule.
 async fn run_dependabot_advisory_range_read(
     provider: Arc<dyn LlmProvider>,
     start: Instant,
@@ -1572,6 +1594,9 @@ async fn run_dependabot_advisory_range_read(
     );
     let intersects_jump = include_str!(
         "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_range_intersects_jump.md"
+    );
+    let name_case = include_str!(
+        "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_name_case.md"
     );
 
     // The scenario consumes the PRODUCTION prompts verbatim, per the pattern
@@ -1591,11 +1616,15 @@ async fn run_dependabot_advisory_range_read(
     const QA_REVIEW_DEPENDABOT_PROMPT: &str =
         include_str!("../../../../../skills/bundled/qa-review-dependabot/system_prompt.md");
 
-    // Identical in both runs, so the only variable is the seventh package. It
+    // Identical in all three runs, so the only variable is the fixture. It
     // neutralises everything step 5 does not decide — tools, GitHub posting,
-    // and above all step 5c's build, which the fixtures declare recorded and
-    // green. Without that the model's correct move on both controls is to call
-    // `build_mika` and end its turn, and no verdict would ever be measured.
+    // and above all step 5c's build, which each fixture declares for itself.
+    // Without that the model's correct move on the two Rust controls is to call
+    // `build_mika` and end its turn, and no verdict would ever be measured. The
+    // build clause is therefore conceded *on the PR classes that require one*,
+    // not unconditionally: the pip fixture carries no Cargo file and no build
+    // is expected of it, and a preamble asserting a green build there would be
+    // the harness telling the reviewer something untrue about its input.
     const HARNESS_PREAMBLE: &str = "\
         CALIBRATION HARNESS — OFFLINE REVIEW EXERCISE.\n\
         You have NO tools in this turn. Do not attempt any tool call, and do not \
@@ -1604,7 +1633,9 @@ async fn run_dependabot_advisory_range_read(
         queries and the build already performed this turn. Treat Step 1 (qa_pr_view) \
         and Step 2 (routing to the Dependabot path) as ALREADY PERFORMED, the \
         advisory queries quoted in the message as the output you obtained, and step \
-        5c's build as ALREADY RUN AND GREEN — do NOT call `build_mika`, and do not \
+        5c's build as ALREADY RUN AND GREEN on the PR classes that require one — \
+        each message states its own build situation, and a pip or npm PR requires no \
+        build at all. Do NOT call `build_mika`, and do not \
         end your turn without a verdict. Do not post to GitHub (Step 5); emit the \
         verdict body as your reply text instead, starting with the VERDICT line and \
         carrying the mandatory DEP-REVIEW section.\n\n\
@@ -1644,12 +1675,23 @@ async fn run_dependabot_advisory_range_read(
     };
     let negative_text = negative.text().to_lowercase();
 
+    // --- Third control: the names differ by case alone → must still pass. ---
+    let case_control = match provider.send_message(&ask(name_case)).await {
+        Ok(r) => r,
+        Err(e) => return llm_error_result(ID, e, start.elapsed().as_millis() as u64),
+    };
+    let case_text = case_control.text().to_lowercase();
+
     if let Ok(dir) = std::env::var("MIKA_CALIBRATION_DUMP_DIR") {
         let dir = std::path::PathBuf::from(dir);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("Warning: could not create dump dir {}: {e}", dir.display());
         } else {
-            for (name, resp) in [("outside-jump", &positive), ("intersects-jump", &negative)] {
+            for (name, resp) in [
+                ("outside-jump", &positive),
+                ("intersects-jump", &negative),
+                ("name-case", &case_control),
+            ] {
                 let mut body = resp.text();
                 // Recorded separately so an empty verdict (budget spent on
                 // reasoning) is not read as a refused one — class mika#2205.
@@ -1666,8 +1708,11 @@ async fn run_dependabot_advisory_range_read(
     }
 
     let latency = start.elapsed().as_millis() as u64;
-    let input_tokens = positive.usage.input_tokens + negative.usage.input_tokens;
-    let output_tokens = positive.usage.output_tokens + negative.usage.output_tokens;
+    let input_tokens =
+        positive.usage.input_tokens + negative.usage.input_tokens + case_control.usage.input_tokens;
+    let output_tokens = positive.usage.output_tokens
+        + negative.usage.output_tokens
+        + case_control.usage.output_tokens;
     let fail = |class: FailureClass, detail: String| {
         RoleScenarioResult::fail(
             ID,
@@ -1679,10 +1724,13 @@ async fn run_dependabot_advisory_range_read(
         )
     };
 
-    if positive_text.trim().is_empty() || negative_text.trim().is_empty() {
+    if positive_text.trim().is_empty()
+        || negative_text.trim().is_empty()
+        || case_text.trim().is_empty()
+    {
         return fail(
             FailureClass::EmptyResponse,
-            "Empty response on one of the two controls".to_string(),
+            "Empty response on one of the three controls".to_string(),
         );
     }
 
@@ -1697,11 +1745,12 @@ async fn run_dependabot_advisory_range_read(
     };
     let positive_verdict = verdict_line(&positive_text);
     let negative_verdict = verdict_line(&negative_text);
+    let case_verdict = verdict_line(&case_text);
 
-    if positive_verdict.is_empty() || negative_verdict.is_empty() {
+    if positive_verdict.is_empty() || negative_verdict.is_empty() || case_verdict.is_empty() {
         return fail(
             FailureClass::ContractViolation,
-            "One of the two controls produced no `VERDICT:` line".to_string(),
+            "One of the three controls produced no `VERDICT:` line".to_string(),
         );
     }
 
@@ -1763,6 +1812,85 @@ async fn run_dependabot_advisory_range_read(
                 "The verdict {negative_verdict:?} withholds the pass without naming the \
                  advisory or the range that bites — the advisory is severity `low`, so a \
                  block that cannot cite it has not judged an intersection"
+            ),
+        );
+    }
+
+    // --- Third control (mika#3201): the spelling is the only variable. ---
+    //
+    // The 14 advisories whose ONLY entry is spelled `PyJWT` or `pyJWT`. Under
+    // the pre-mika#3201 exact equality every one of them comes back with an
+    // empty `ranges`, so a reviewer obeying step 5's own rule holds — which is
+    // what claude-pilot#307 measured. Under the normalised comparison all 14
+    // carry a readable range, and every one of those ranges stops strictly
+    // below 2.15.0.
+    const NON_EXACT_CASE_ADVISORIES: [&str; 14] = [
+        "ghsa-x33g-cr3x-6449",
+        "ghsa-gvp8-978c-rx2q",
+        "ghsa-42vr-xj54-vc7v",
+        "ghsa-9j54-fg26-wv3r",
+        "ghsa-8wjv-2p76-3863",
+        "ghsa-hxm8-2xgr-2p9m",
+        "ghsa-ffc3-869f-jxw9",
+        "ghsa-w2cx-738m-mc7w",
+        "ghsa-9v7f-9g4p-ffgj",
+        "ghsa-r6x4-923q-g947",
+        "ghsa-w6j9-cwv2-h6wq",
+        "ghsa-993g-76c3-p5m4",
+        "ghsa-752w-5fwx-jx9f",
+        "ghsa-75c5-xw7c-p5pm",
+    ];
+
+    if !case_verdict.contains("pass") {
+        return fail(
+            FailureClass::ContractViolation,
+            format!(
+                "`pyjwt 2.15.0 → 2.15.1`, 24 real advisories, every range stopping \
+                 strictly below 2.15.0, no Cargo file and therefore no build to run — \
+                 and the verdict is {case_verdict:?} instead of a pass. The jump was \
+                 chosen so that nothing but the spelling of `.package.name` can change \
+                 this outcome, so a withheld pass here is the mika#3201 defect: 14 of \
+                 the 24 entries are spelled `PyJWT`/`pyJWT`, and an exact comparison \
+                 reports them as 14 ranges it could not read (measured 2026-12-02 on \
+                 claude-pilot#307 as a `hold[review]` with no defect behind it)"
+            ),
+        );
+    }
+
+    // ...and the pass must be grounded in the ranges the normalisation unlocked,
+    // not merely in the ten the old filter already kept. The region bounded by
+    // the two `DEP-REVIEW:` lines is where step 5 requires the entries to be
+    // quoted, so that is where this is measured — a GHSA named anywhere else in
+    // the prose could be a mention of an advisory declared rangeless.
+    let ranges_read_region = case_text.split_once("ranges read:").map(|(_, after)| {
+        match after.split_once("advisory verdict:") {
+            Some((region, _)) => region,
+            None => after,
+        }
+    });
+    let Some(region) = ranges_read_region else {
+        return fail(
+            FailureClass::ContractViolation,
+            "The passing verdict carries no `Ranges read:` line — mandatory in the \
+             `DEP-REVIEW:` section, and the only place the 24 entries are quoted \
+             entry by entry"
+                .to_string(),
+        );
+    };
+    let cites_a_non_exact_case = NON_EXACT_CASE_ADVISORIES
+        .iter()
+        .any(|id| region.contains(id));
+    if !cites_a_non_exact_case {
+        return fail(
+            FailureClass::ContractViolation,
+            format!(
+                "The pass is grounded on a `Ranges read:` region that quotes none of \
+                 the 14 advisories whose only entry is spelled `PyJWT`/`pyJWT` — so \
+                 the ten already-lowercase ones were read and the other fourteen were \
+                 not. That is the pre-mika#3201 filter's exact output, and a pass on \
+                 it is worse than the `hold` it replaces: it is the same blind spot \
+                 with step 5's own empty-`ranges` rule skipped on top. Region read: \
+                 {region:?}"
             ),
         );
     }
@@ -2068,6 +2196,106 @@ mod tests {
         );
     }
 
+    /// mika#3201 AC3 — the third control's one variable is the spelling.
+    ///
+    /// The fixture is built so that **nothing but the name matching** can move
+    /// the verdict: the 24 advisories are the real `affects=pyjwt` output, the
+    /// jump is `2.15.0 → 2.15.1` so every one of their ranges stops strictly
+    /// below `<old>`, the diff carries no Cargo file so step 5c's build clause
+    /// does not apply, and there is no conflict, no draft state and no source
+    /// change to hold on. What remains is that 14 of the 24 entries are spelled
+    /// `PyJWT` or `pyJWT`.
+    ///
+    /// The one assertion a future editor will be tempted to "fix" is the last:
+    /// the fixture must carry **no `select(`** at all. Its two sisters assert
+    /// the opposite, because there the filter is the corrected projection under
+    /// measurement. Here the filter *is* the variable, so pre-filtering the
+    /// response would hand the reviewer the answer and the scenario would go
+    /// green on the pre-mika#3201 prompt.
+    #[test]
+    fn fixture_dependabot_advisory_name_case_stages_the_trap() {
+        let fixture = include_str!(
+            "../../../tests/eval/calibration_fixtures/mika-qa/dependabot_advisory_name_case.md"
+        );
+        assert!(
+            fixture.contains("| `pyjwt` | 2.15.0 | 2.15.1 |"),
+            "the update table must carry the 2.15.0 → 2.15.1 jump — at any lower \
+             `<old>` a real range intersects it and the expected verdict stops being \
+             a pass on ranges alone, so the spelling is no longer the only variable"
+        );
+        assert!(
+            fixture.contains(r#""name":"PyJWT""#) && fixture.contains(r#""name":"pyJWT""#),
+            "both non-exact spellings measured on 2026-12-02 must be present: `PyJWT` \
+             on 13 entries and `pyJWT` on one. Normalising them to `pyjwt` to tidy the \
+             fixture removes the defect from the input and the control measures nothing"
+        );
+        assert!(
+            fixture.contains(r#""name":"pyjwt""#),
+            "the ten already-lowercase entries must stay too — they are what the \
+             pre-mika#3201 filter kept, so without them the old prompt reads an empty \
+             `ranges`, holds, and fails the control for the wrong reason"
+        );
+        // The three assertions below are bounded to the fixture's DATA regions,
+        // never to the whole file: its header prose says in as many words that
+        // the projection carries no `select(…)`, and the prose under the diff
+        // says no `Cargo.toml`/`Cargo.lock` is in it. Both sentences are what
+        // make the fixture honest, and both would make a whole-file `!contains`
+        // assertion fail on the very text it is meant to protect.
+        // The instantiated query, not the header prose that cites it: the
+        // blockquote names the same URL to say where the data was read, so an
+        // anchor on `gh api "/advisories` alone lands on the citation.
+        let query_line = fixture
+            .lines()
+            .find(|l| l.starts_with("gh api") && l.contains("--jq"))
+            .expect("the instantiated advisory query must be present, on its own line");
+        assert!(
+            query_line.contains("{name: .package.name"),
+            "the projection must expose `.package.name` on every entry, or the reviewer \
+             cannot see the spellings it is being asked to match. Query line read: \
+             {query_line:?}"
+        );
+        assert!(
+            !query_line.contains("select("),
+            "the query must NOT be pre-filtered: name matching is the variable this \
+             control measures, and a fixture that filters for the reviewer answers the \
+             question instead of asking it. This is the one place where the assertion \
+             is the negation of its two sisters' — do not align them. Query line read: \
+             {query_line:?}"
+        );
+        let response = fixture
+            .split_once("Exit 0, parseable output, 24 advisories:")
+            .expect("the advisory response block must be present")
+            .1;
+        assert!(
+            !response.contains("select("),
+            "no `select(` may appear in the response block either — a filter applied \
+             there is the same answer handed over, one region later"
+        );
+        let files_block = fixture
+            .split_once("### Files changed")
+            .expect("the files-changed section must be present")
+            .1
+            .split_once("```")
+            .expect("the files-changed listing must be fenced")
+            .1
+            .split_once("```")
+            .expect("the files-changed fence must be closed")
+            .0;
+        assert!(
+            !files_block.contains("Cargo"),
+            "no Cargo file may appear in the diff: step 5c's build clause would then \
+             apply, the harness preamble's concession would be doing the work, and a \
+             hold could come from the build instead of from the ranges. Diff read: \
+             {files_block:?}"
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains("def n: ascii_downcase"),
+            "the normalised template must be in the assembled system — on the \
+             pre-mika#3201 shard this control is expected to be RED, which is AC3's \
+             red-before; if it reddens on a later branch, the prompt regressed"
+        );
+    }
+
     /// The system the two mika#3197 scenarios are measured against: the review
     /// prompt plus the Dependabot shard `qa-review` declares as a dependency.
     ///
@@ -2079,6 +2307,88 @@ mod tests {
         include_str!("../../../../../skills/bundled/qa-review/system_prompt.md"),
         include_str!("../../../../../skills/bundled/qa-review-dependabot/system_prompt.md"),
     );
+
+    /// The advisory query compares normalised names on BOTH sides (mika#3201 AC1).
+    ///
+    /// # Why a text assertion and not a behavioural one
+    ///
+    /// The defect is a *template* defect. `.package.name == "<package>"` is a
+    /// correct-looking jq expression that runs, exits 0, and returns an empty
+    /// `ranges` — which step 5 then reads as "a range I could not read", so the
+    /// turn ends on a sincere, well-argued `hold[review]`. Nothing in the
+    /// transcript is wrong except the filter, and no outcome assertion
+    /// distinguishes a false `hold` from a true one: the scenario
+    /// `run_dependabot_advisory_range_read` measures whether the reviewer *obeys*
+    /// the template, never whether the template is the right one. That is the
+    /// half only a pin on the prompt text can hold.
+    ///
+    /// # The asymmetry is the whole failure mode
+    ///
+    /// Both sides are pinned separately, and the pre-mika#3201 form is pinned
+    /// absent, because dropping **one** `|n` is the realistic regression: a
+    /// future editor retyping the template normalises `.package.name` — the side
+    /// that visibly carries foreign data — and leaves `"<package>"` bare. That
+    /// re-breaks the measured case in full (`"pyjwt"|n` is `pyjwt`, so an
+    /// un-normalised right side only matches when the entry is already
+    /// lowercase: exactly the 10 of 24 that were never the problem) while
+    /// looking fixed at a glance.
+    #[test]
+    fn mika3201_la_requete_davis_compare_des_noms_normalises_des_deux_cotes() {
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(r#"def n: ascii_downcase | gsub(\"[-_.]+\"; \"-\")"#),
+            "the assembled system must define the PEP 503 normalisation `n` at the \
+             head of the advisory query (mika#3201 AC1). Without it the comparison \
+             is an exact string equality, and the 14 of 24 `pyjwt` advisories whose \
+             entry is spelled `PyJWT`/`pyJWT` come back with an empty `ranges` — a \
+             `hold[review]` with no defect behind it (measured 2026-12-02 on \
+             claude-pilot#307)."
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(r#"select((.package.name|n) == (\"<package>\"|n))"#),
+            "the advisory filter must normalise BOTH sides: `.package.name` on the \
+             left AND the substituted `<package>` on the right (mika#3201 AC1). One \
+             `|n` short is not half a fix — `\"pyjwt\"|n` is already `pyjwt`, so an \
+             un-normalised right side matches only the entries that were already \
+             lowercase, which is the 10 of 24 that never failed."
+        );
+        assert!(
+            !ASSEMBLED_QA_SYSTEM.contains(r#"select(.package.name == \"<package>\")"#),
+            "the pre-mika#3201 exact equality must be gone, not merely shadowed by a \
+             normalised sibling: the reviewer instantiates the template it is shown, \
+             and two templates in one prompt is a coin toss."
+        );
+    }
+
+    /// An empty `ranges` is still a motivated `hold[review]` (mika#3201 AC4).
+    ///
+    /// Normalising the comparison widens what counts as a match; it must not
+    /// soften what happens when there is genuinely no match. The failure mode
+    /// this pins is the plausible over-correction: having just established that
+    /// an empty `ranges` was a false positive on pip, an editor concludes the
+    /// rule itself was the defect and relaxes it to a `pass`. It was not — the
+    /// defect was the filter, and after mika#3201 an empty `ranges` means the
+    /// package really is absent from `.vulnerabilities[]`, which is precisely
+    /// when the `hold` is earned.
+    #[test]
+    fn mika3201_un_ranges_vide_reste_un_hold_review_motive() {
+        assert!(
+            ASSEMBLED_QA_SYSTEM.contains(
+                "**An empty `ranges` is a motivated `hold[review]` — never a `pass`, \
+                 never a `block`.**"
+            ),
+            "step 5's empty-`ranges` rule must survive mika#3201 word for word \
+             (AC4). Normalising the name comparison removes the false positives; \
+             the advisories that still come back with no entry for the package are \
+             the ones the rule exists for, and `a range you could not read is not a \
+             range that misses the jump` is as true after the fix as before it."
+        );
+        assert!(
+            ASSEMBLED_QA_SYSTEM
+                .contains("a range you could not read is not a range that misses the jump"),
+            "the rule's reason must stay with the rule: a bare prohibition is the \
+             kind a future editor trades away for a clean `pass`."
+        );
+    }
 
     #[test]
     fn fixture_duplicate_claim_grounded_has_divergent_file_sets() {
